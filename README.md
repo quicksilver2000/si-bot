@@ -1,4 +1,4 @@
-# SI-Bot — 《明日方舟：终末地》QQ 官方机器人
+# SI-Bot — 《明日方舟：终末地》QQ 机器人
 
 基于 **QQ 官方机器人 API v2（WebSocket 长连接）** 从零构建的轻量级《明日方舟：终末地》多功能机器人，面向 **家用 ARM64 NAS（Docker Compose + GitHub Actions 自动构建镜像）** 场景设计。
 
