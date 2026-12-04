@@ -675,7 +675,7 @@ def render_operator_wiki_card(
         draw.text((lx0 + 18, ly + 12), "帝江号基建技能", font=font_sec, fill=CYAN)
         sy2 = ly + 42
         for sname, slines in ss_rows:
-            draw.text((lx0 + 18, sy2), f"• {sname}", font=font_sub, fill=CYAN)
+            draw.text((lx0 + 18, sy2), f"◆ {sname}", font=font_sub, fill=CYAN)
             sy2 += 22
             for ln in slines:
                 draw.text((lx0 + 28, sy2), ln, font=font_body, fill=TEXT)

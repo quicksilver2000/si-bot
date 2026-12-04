@@ -49,6 +49,10 @@ async def test_sync_from_github_compiles_compact_cache(tmp_path: Path) -> None:
             "106": "攻击力提升",
             "107": "枢纽区测试点",
             "108": "精炼炉",
+            "109": "寒冷附着",
+        },
+        "CharBattleTagTable.json": {
+            "tag_09": {"id": 109, "text": ""},
         },
         "CharacterTable.json": {
             "chr_test": {
@@ -115,6 +119,7 @@ async def test_sync_from_github_compiles_compact_cache(tmp_path: Path) -> None:
     assert stats["essence_zones"] == 1
     assert (cache_dir / "gamedata_index.json").is_file()
     assert store.find_operator("佩丽卡") is not None
+    assert store.get_battle_tags()["tag_09"] == "寒冷附着"
     esp = store.find_weapon_essence_spots("协议手杖")
     assert esp is not None and len(esp["zones"]) == 1
 

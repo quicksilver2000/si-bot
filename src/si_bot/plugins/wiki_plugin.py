@@ -39,7 +39,10 @@ def register_wiki_plugin(router: BotRouter) -> None:
         portrait_bytes = None
         if warfarin is not None:
             try:
-                res = await warfarin.fetch_operator_detail(ctx.raw_args)
+                res = await warfarin.fetch_operator_detail(
+                    ctx.raw_args,
+                    battle_tags=store.get_battle_tags(),
+                )
                 if res is not None:
                     op, portrait_bytes = res
             except Exception as exc:

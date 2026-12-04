@@ -166,10 +166,10 @@ class EndfieldNewsClient:
         self._cache_dir = cache_dir
         self._official_site_url = official_site_url.strip() or self.OFFICIAL_SITE_URL
         self._cached_news: list[dict[str, Any]] = []
-        self._cached_at: float = 0.0
+        self._cached_at: float | None = None
         self._cached_calendar_img: bytes | None = None
         self._cached_calendar_urls: dict[str, str] = {}
-        self._cached_calendar_at: float = 0.0
+        self._cached_calendar_at: float | None = None
         self._disk_cache_loaded = False
 
     def _calendar_cache_paths(self) -> tuple[Path, Path] | None:
@@ -232,6 +232,7 @@ class EndfieldNewsClient:
         if (
             not force_refresh
             and self._cached_calendar_img is not None
+            and self._cached_calendar_at is not None
             and (now - self._cached_calendar_at) < self.CALENDAR_CACHE_TTL_SEC
         ):
             return self._cached_calendar_img
@@ -292,7 +293,11 @@ class EndfieldNewsClient:
     async def fetch_announcements(self, limit: int = 8) -> list[dict[str, Any]]:
         """Fetch recent official announcements with graceful fallback."""
         now = time.monotonic()
-        if self._cached_news and (now - self._cached_at) < self.CACHE_TTL_SEC:
+        if (
+            self._cached_news
+            and self._cached_at is not None
+            and (now - self._cached_at) < self.CACHE_TTL_SEC
+        ):
             return self._cached_news[:limit]
 
         items: list[dict[str, Any]] = []

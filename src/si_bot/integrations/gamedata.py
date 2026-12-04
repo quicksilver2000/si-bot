@@ -176,6 +176,11 @@ class EndfieldDataStore:
         recipes = self.data.get("recipes")
         return recipes if isinstance(recipes, dict) else None
 
+    def get_battle_tags(self) -> dict[str, str]:
+        """Return resolved combat battle tag ID -> Chinese name mapping."""
+        raw = self.data.get("battle_tags")
+        return {str(k): str(v) for k, v in raw.items() if v} if isinstance(raw, dict) else {}
+
     def find_weapon_essence_spots(self, query: str) -> dict[str, Any] | None:
         """Resolve weapon's 3 essence stats, matching farming zones, and co-farmable weapons."""
         gems: dict[str, dict[str, Any]] = self.data.get("gems") or {}
@@ -321,6 +326,7 @@ class EndfieldDataStore:
             energy_tbl,
             craft_tbl,
             building_tbl,
+            battle_tag_tbl,
         ) = await asyncio.gather(
             self._fetch_table(session, api_base, "I18nTextTable_CN.json", sem=sem),
             self._fetch_table(session, api_base, "CharacterTable.json", required=True, sem=sem),
@@ -334,6 +340,7 @@ class EndfieldDataStore:
             self._fetch_table(session, api_base, "WorldEnergyPointGroupTable.json", sem=sem),
             self._fetch_table(session, api_base, "FactoryMachineCraftTable.json", sem=sem),
             self._fetch_table(session, api_base, "FactoryBuildingTable.json", sem=sem),
+            self._fetch_table(session, api_base, "CharBattleTagTable.json", sem=sem),
         )
         i18n: dict[str, str] = (
             {str(k): str(v) for k, v in i18n_raw.items()}
@@ -354,6 +361,7 @@ class EndfieldDataStore:
             energy_tbl=energy_tbl,
             craft_tbl=craft_tbl,
             building_tbl=building_tbl,
+            battle_tag_tbl=battle_tag_tbl,
         )
         # Preserve seed calendar events if compiled doesn't include any
         if not compiled.get("calendar_events"):
@@ -382,6 +390,7 @@ class EndfieldDataStore:
         energy_tbl: dict[str, Any],
         craft_tbl: dict[str, Any],
         building_tbl: dict[str, Any],
+        battle_tag_tbl: dict[str, Any] | None = None,
     ) -> dict[str, Any]:
         """Normalize raw EndfieldData TableCfg dicts into a compact queryable index."""
         # Reverse map weapon_id -> gem_tag_key
@@ -569,6 +578,13 @@ class EndfieldDataStore:
                     }
                 )
 
+        battle_tags_out: dict[str, str] = {}
+        if isinstance(battle_tag_tbl, dict):
+            for tid, val in battle_tag_tbl.items():
+                resolved = _resolve_i18n(val, i18n, "")
+                if resolved:
+                    battle_tags_out[str(tid)] = resolved
+
         return {
             "version": "endfield-data-synced",
             "operators": operators_out,
@@ -577,5 +593,6 @@ class EndfieldDataStore:
             "items": items_out,
             "gems": gems_out,
             "essence_zones": zones_out,
+            "battle_tags": battle_tags_out,
             "recipes": {"recipes": compiled_recipes},
         }

@@ -399,7 +399,7 @@ async def test_official_calendar_parse_stitch_and_cache(tmp_path: Path) -> None:
                 assert img_hits == 3
 
                 # Expire TTL with same URLs -> HTML checked, image downloads skipped
-                client._cached_calendar_at = 0.0
+                client._cached_calendar_at = None
                 img3 = await client.fetch_official_calendar_image()
                 assert img3 == img1
                 assert html_hits == 2

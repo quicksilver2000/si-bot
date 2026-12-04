@@ -16,7 +16,8 @@ from si_bot.config import proxy_for_url
 logger = logging.getLogger(__name__)
 
 _RICH_TAG_RE = re.compile(r"</?(?:[@#][a-zA-Z0-9_.]+)?/?>")
-_PLACEHOLDER_RE = re.compile(r"\{([a-zA-Z0-9_]+)(?::([^}]+))?\}")
+_PLACEHOLDER_RE = re.compile(r"\{(?:(1)\s*-\s*)?([a-zA-Z0-9_]+)(?::([^}]+))?\}")
+_RAW_TAG_ID_RE = re.compile(r"^tag_\d+$")
 
 _ELEMENT_MAP = {
     "Cryst": "寒冷",
@@ -108,24 +109,33 @@ def format_endfield_text(template: str, blackboard: dict[str, Any] | None = None
     if not template:
         return ""
     bb = blackboard or {}
+    bb_lower = {str(k).lower(): v for k, v in bb.items()}
 
     def _repl(match: re.Match[str]) -> str:
-        key = match.group(1)
-        fmt = match.group(2) or ""
-        if key not in bb:
+        complement = match.group(1) == "1"
+        key = match.group(2)
+        fmt = match.group(3) or ""
+        if key in bb:
+            val = bb[key]
+        elif key.lower() in bb_lower:
+            val = bb_lower[key.lower()]
+        else:
             return match.group(0)
-        val = bb[key]
-        if isinstance(val, (int, float)):
-            num = float(val)
+        if isinstance(val, (int, float)) and not isinstance(val, bool):
+            num = 1.0 - float(val) if complement else float(val)
             if "%" in fmt:
                 pct = num * 100.0
-                if ".0%" in fmt or ".1%" in fmt:
-                    return f"{pct:.1f}%".replace(".0%", "%")
+                dec_match = re.search(r"\.(0+)%", fmt)
+                if dec_match:
+                    decimals = min(4, len(dec_match.group(1)))
+                    return f"{pct:.{decimals}f}".rstrip("0").rstrip(".") + "%"
                 return f"{_fmt_number(pct)}%"
             if fmt == "0":
                 return str(int(round(num)))
-            if fmt.startswith("0."):
-                return f"{num:.1f}".rstrip("0").rstrip(".")
+            if "." in fmt:
+                frac = fmt.split(".", 1)[1]
+                decimals = min(4, max(1, sum(1 for c in frac if c == "0")))
+                return f"{num:.{decimals}f}".rstrip("0").rstrip(".")
             return _fmt_number(num)
         return str(val)
 
@@ -154,6 +164,15 @@ def _collect_blackboard_from_effect(effect: dict[str, Any]) -> dict[str, Any]:
         sbm = entry.get("skillBbModifier") or {}
         if isinstance(sbm, dict) and sbm.get("bbKey"):
             bb[str(sbm["bbKey"])] = sbm.get("stringValue") or sbm.get("floatValue", 0)
+        spm = entry.get("skillParamModifier") or {}
+        if isinstance(spm, dict) and spm.get("modifyType"):
+            p_type = int(spm.get("paramType") or 0)
+            p_val = spm.get("paramValue")
+            if p_val is not None:
+                if p_type == 1:
+                    bb["costValue"] = p_val
+                elif p_type == 2:
+                    bb["coolDown"] = p_val
     return bb
 
 
@@ -288,7 +307,10 @@ class WarfarinWikiClient:
         return None
 
     async def fetch_operator_detail(
-        self, query: str
+        self,
+        query: str,
+        *,
+        battle_tags: dict[str, str] | None = None,
     ) -> tuple[dict[str, Any], bytes | None] | None:
         """Fetch full operator profile, skills, talents, potentials, and portrait image."""
         index = await self.get_operators_index()
@@ -302,7 +324,10 @@ class WarfarinWikiClient:
             f"op_{slug}.json",
         )
         route_data = self._extract_route_data(decoded, "routes/$lang.operators.$slug")
-        data = ((route_data.get("response") or {}).get("data")) or {}
+        resp_obj = route_data.get("response") or {}
+        data = resp_obj.get("data") or {}
+        refs = resp_obj.get("refs") or {}
+        ref_tags = refs.get("tagDataTable") or {}
         ct = data.get("characterTable") or {}
         cg = data.get("charGrowthTable") or {}
         pte = data.get("potentialTalentEffectTable") or {}
@@ -422,14 +447,38 @@ class WarfarinWikiClient:
             }
         spaceship_skills = list(ss_dedup.values())
 
-        # Tags, CV, banner, combo partners, concise bio
+        # Tags, faction, CV, banner, combo partners, concise bio
+        btag_map = battle_tags or {}
         tags: list[str] = []
         for tid in ct.get("charBattleTagIds") or []:
-            t_obj = tag_table.get(str(tid))
-            if isinstance(t_obj, dict) and t_obj.get("tagName"):
-                tags.append(str(t_obj["tagName"]))
-            elif isinstance(tid, str):
-                tags.append(tid)
+            tid_s = str(tid)
+            resolved = (
+                btag_map.get(tid_s)
+                or (ref_tags.get(tid_s) or {}).get("tagName")
+                or (tag_table.get(tid_s) or {}).get("tagName")
+            )
+            if resolved:
+                tags.append(str(resolved))
+            elif tid_s and not _RAW_TAG_ID_RE.fullmatch(tid_s):
+                tags.append(tid_s)
+        if not tags and isinstance(tag_table, dict):
+            for field in ("expertTagIds", "hobbyTagIds"):
+                for tid in tag_table.get(field) or []:
+                    t_obj = ref_tags.get(str(tid))
+                    if (
+                        isinstance(t_obj, dict)
+                        and not t_obj.get("hideTag")
+                        and t_obj.get("tagName")
+                    ):
+                        tags.append(str(t_obj["tagName"]))
+
+        bloc_id = str(tag_table.get("blocTagId") or "")
+        bloc_obj = ref_tags.get(bloc_id) if isinstance(ref_tags, dict) else None
+        department = (
+            str(bloc_obj["tagName"])
+            if isinstance(bloc_obj, dict) and bloc_obj.get("tagName")
+            else str(ct.get("department") or "终末地工业")
+        )
 
         banners = route_data.get("banners") or []
         banner_name = str(banners[0].get("name", "")) if banners and isinstance(banners[0], dict) else ""
@@ -472,7 +521,7 @@ class WarfarinWikiClient:
             "weapon_type": weapon_type,
             "main_attr": _MAIN_ATTR_MAP.get(int(ct.get("mainAttrType") or 0), "-"),
             "sub_attr": _MAIN_ATTR_MAP.get(int(ct.get("subAttrType") or 0), "-"),
-            "department": str(ct.get("department") or "终末地工业"),
+            "department": department,
             "cv_name": cv_name,
             "banner_name": banner_name,
             "tags": tags[:6],
