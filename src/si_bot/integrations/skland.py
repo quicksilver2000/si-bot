@@ -145,24 +145,36 @@ class SklandClient:
             raise SklandError("Missing scanId or scanUrl in gen_scan/login response")
         return scan_id, scan_url
 
-    async def check_scan_status(self, scan_id: str) -> tuple[int, str]:
-        """Poll scan status. Returns `(status_code, scan_code)`.
+    async def check_scan_status(self, scan_id: str) -> tuple[int, str, str]:
+        """Poll scan status. Returns `(status_code, scan_code, msg)`.
 
-        Common Hypergryph statuses: 0=waiting, 1=scanned_pending, 2/4=confirmed (with scanCode),
-        non-zero error/expired otherwise.
+        Hypergryph statuses:
+        - `100`: waiting for scan (`未扫码`)
+        - `101`: scanned, pending mobile confirmation (`已扫码待确认`)
+        - `0`: confirmed (includes `data.scanCode`)
+        - `102` / other: expired or cancelled
+        - `-1`: transient network or response parse error
         """
-        async with self._session.get(
-            f"{self.AS_BASE}/general/v1/scan_status",
-            params={"scanId": scan_id},
-            timeout=aiohttp.ClientTimeout(total=10),
-        ) as resp:
-            data = await resp.json(content_type=None)
+        try:
+            async with self._session.get(
+                f"{self.AS_BASE}/general/v1/scan_status",
+                params={"scanId": scan_id},
+                headers={"User-Agent": f"Skland/{DEFAULT_VNAME}"},
+                timeout=aiohttp.ClientTimeout(total=10),
+            ) as resp:
+                data = await resp.json(content_type=None)
+        except (aiohttp.ClientError, TimeoutError, ValueError):
+            return -1, "", ""
         if not isinstance(data, dict):
-            return -1, ""
-        status = int(data.get("status", -1))
+            return -1, "", ""
+        try:
+            status = int(data.get("status", -1))
+        except (TypeError, ValueError):
+            return -1, "", ""
         inner = data.get("data") or {}
-        scan_code = str(inner.get("scanCode", ""))
-        return status, scan_code
+        scan_code = str(inner.get("scanCode", "")) if isinstance(inner, dict) else ""
+        msg = str(data.get("msg", "") or "")
+        return status, scan_code, msg
 
     async def get_token_by_scan_code(self, scan_code: str) -> str:
         """Exchange confirmed scanCode for Hypergryph passport `token`."""

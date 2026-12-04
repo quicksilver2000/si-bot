@@ -24,6 +24,9 @@ from si_bot.render import (
 logger = logging.getLogger(__name__)
 
 _ACTIVE_QR_TASKS: dict[str, asyncio.Task[None]] = {}
+_QR_POLL_INTERVAL = 3.0
+_QR_POLL_ATTEMPTS = 60  # 60 * 3s = 180s (3 minutes)
+_PENDING_SCAN_STATUSES = frozenset({0, 1, 100, 101})
 
 
 async def _bind_with_hg_token(
@@ -143,10 +146,11 @@ def register_skland_plugin(router: BotRouter, scheduler: DailyScheduler) -> None
         await ctx.reply_image(qr_png)
 
         async def _poll_qr() -> None:
+            consecutive_errors = 0
             try:
-                for _ in range(60):  # 60 * 3s = 180s
-                    await asyncio.sleep(3.0)
-                    status, scan_code = await skland.check_scan_status(scan_id)
+                for _ in range(_QR_POLL_ATTEMPTS):
+                    await asyncio.sleep(_QR_POLL_INTERVAL)
+                    status, scan_code, msg = await skland.check_scan_status(scan_id)
                     if scan_code:
                         hg_token = await skland.get_token_by_scan_code(scan_code)
                         binding = await _bind_with_hg_token(
@@ -156,9 +160,20 @@ def register_skland_plugin(router: BotRouter, scheduler: DailyScheduler) -> None
                             f"扫码绑定成功！欢迎管理员 [{binding['nickname']}]，已默认开启每日自动签到。"
                         )
                         return
-                    if status not in (0, 1):
-                        await ctx.reply_text("绑定二维码已过期或被取消，请重新发送 /绑定。")
+                    if status in _PENDING_SCAN_STATUSES:
+                        consecutive_errors = 0
+                        continue
+                    if status == -1:
+                        consecutive_errors += 1
+                        if consecutive_errors < 3:
+                            continue
+                        await ctx.reply_text("扫码状态查询连续超时，请稍后重新发送 /绑定。")
                         return
+                    detail = msg or f"状态码 {status}"
+                    await ctx.reply_text(
+                        f"绑定二维码已过期或被取消（{detail}），请重新发送 /绑定。"
+                    )
+                    return
                 await ctx.reply_text("扫码超时（3 分钟内未确认），请重新发送 /绑定。")
             except asyncio.CancelledError:
                 return
@@ -166,7 +181,8 @@ def register_skland_plugin(router: BotRouter, scheduler: DailyScheduler) -> None
                 logger.warning("QR poll failed: %s", exc)
                 await ctx.reply_text(f"扫码绑定过程异常：{exc}")
             finally:
-                _ACTIVE_QR_TASKS.pop(ctx.event.user_openid, None)
+                if _ACTIVE_QR_TASKS.get(ctx.event.user_openid) is asyncio.current_task():
+                    _ACTIVE_QR_TASKS.pop(ctx.event.user_openid, None)
 
         _ACTIVE_QR_TASKS[ctx.event.user_openid] = asyncio.create_task(_poll_qr())
 
