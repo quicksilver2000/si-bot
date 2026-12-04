@@ -2,12 +2,14 @@
 
 from __future__ import annotations
 
+import logging
 import platform
 import time
 
 from si_bot.framework import BotRouter, CommandContext
 from si_bot.render import render_help_card, render_status_card
 
+logger = logging.getLogger(__name__)
 _START_TIME = time.monotonic()
 
 
@@ -118,7 +120,9 @@ def register_core_plugin(router: BotRouter) -> None:
                 f"• 电路拼图预设: {puzzle_cnt} 条"
             )
         except Exception as exc:
-            await ctx.reply_text(f"同步失败（已保留现有本地数据）：{exc}")
+            logger.exception("Data update sync failed")
+            detail = str(exc) or type(exc).__name__
+            await ctx.reply_text(f"同步失败（已保留现有本地数据）：{detail}")
 
     @router.command(
         "whoami",

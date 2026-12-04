@@ -283,32 +283,35 @@ class PuzzleStore:
         session: aiohttp.ClientSession,
         efsim_api_base: str,
     ) -> int:
+        base = efsim_api_base.rstrip("/")
+        accept = (
+            "application/vnd.github.raw+json"
+            if "api.github.com" in base
+            else "application/json, */*"
+        )
         headers = {
             "User-Agent": "si-bot-endfield",
-            "Accept": "application/vnd.github.raw+json",
+            "Accept": accept,
         }
-        base = efsim_api_base.rstrip("/")
-        cfg_url = f"{base}/config.json"
-        async with session.get(
-            cfg_url,
-            headers=headers,
-            proxy=proxy_for_url(cfg_url, self._proxy_url, self._direct_domains),
-            timeout=aiohttp.ClientTimeout(total=30),
-        ) as resp:
-            if resp.status >= 400:
-                raise RuntimeError(f"Failed to fetch efsim config.json: HTTP {resp.status}")
-            pieces = await resp.json(content_type=None)
+        timeout = aiohttp.ClientTimeout(total=180, sock_connect=20, sock_read=60)
 
-        presets_url = f"{base}/presets.json"
-        async with session.get(
-            presets_url,
-            headers=headers,
-            proxy=proxy_for_url(presets_url, self._proxy_url, self._direct_domains),
-            timeout=aiohttp.ClientTimeout(total=30),
-        ) as resp:
-            if resp.status >= 400:
-                raise RuntimeError(f"Failed to fetch efsim presets.json: HTTP {resp.status}")
-            presets = await resp.json(content_type=None)
+        async def _get_json(filename: str) -> Any:
+            url = f"{base}/{filename}"
+            try:
+                async with session.get(
+                    url,
+                    headers=headers,
+                    proxy=proxy_for_url(url, self._proxy_url, self._direct_domains),
+                    timeout=timeout,
+                ) as resp:
+                    if resp.status >= 400:
+                        raise RuntimeError(f"下载 {filename} 失败 (HTTP {resp.status})")
+                    return await resp.json(content_type=None)
+            except TimeoutError as exc:
+                raise RuntimeError(f"下载 EFSIM {filename} 超时（请检查代理与网速）") from exc
+
+        pieces = await _get_json("config.json")
+        presets = await _get_json("presets.json")
 
         payload = {"pieces": pieces, "presets": presets}
         self.cache_dir.mkdir(parents=True, exist_ok=True)

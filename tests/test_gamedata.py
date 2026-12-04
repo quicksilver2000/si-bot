@@ -3,8 +3,10 @@
 from __future__ import annotations
 
 from pathlib import Path
+from unittest.mock import AsyncMock, MagicMock
 
 import aiohttp
+import pytest
 from aiohttp import test_utils, web
 
 from si_bot.integrations.gamedata import EndfieldDataStore
@@ -115,3 +117,23 @@ async def test_sync_from_github_compiles_compact_cache(tmp_path: Path) -> None:
     assert store.find_operator("佩丽卡") is not None
     esp = store.find_weapon_essence_spots("协议手杖")
     assert esp is not None and len(esp["zones"]) == 1
+
+
+async def test_fetch_table_timeout_gives_descriptive_error(tmp_path: Path) -> None:
+    store = EndfieldDataStore(tmp_path / "cache")
+    fake_session = MagicMock(spec=aiohttp.ClientSession)
+    fake_cm = MagicMock()
+    fake_cm.__aenter__ = AsyncMock(side_effect=TimeoutError())
+    fake_cm.__aexit__ = AsyncMock(return_value=False)
+    fake_session.get.return_value = fake_cm
+
+    with pytest.raises(RuntimeError) as exc_info:
+        await store._fetch_table(
+            fake_session,
+            "https://raw.githubusercontent.com/rmxlinux/EndfieldData/main/TableCfg",
+            "CharacterTable.json",
+            required=True,
+        )
+    msg = str(exc_info.value)
+    assert "CharacterTable.json" in msg
+    assert "超时" in msg

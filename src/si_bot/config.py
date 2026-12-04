@@ -35,11 +35,11 @@ class Settings(BaseSettings):
     recipes_path: Path = Field(default=Path("data/recipes.json"), alias="RECIPES_PATH")
     cache_dir: Path = Field(default=Path("data/cache"), alias="CACHE_DIR")
     endfield_data_api_base: str = Field(
-        default="https://api.github.com/repos/rmxlinux/EndfieldData/contents/TableCfg",
+        default="https://raw.githubusercontent.com/rmxlinux/EndfieldData/main/TableCfg",
         alias="ENDFIELD_DATA_API_BASE",
     )
     efsim_api_base: str = Field(
-        default="https://api.github.com/repos/HetmesAskalana/efsim/contents/public",
+        default="https://raw.githubusercontent.com/HetmesAskalana/efsim/main/public",
         alias="EFSIM_API_BASE",
     )
     announcement_api_url: str = Field(

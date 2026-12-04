@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import json
 import logging
 from pathlib import Path
@@ -254,55 +255,95 @@ class EndfieldDataStore:
         filename: str,
         *,
         required: bool = False,
+        sem: asyncio.Semaphore | None = None,
     ) -> Any:
         url = f"{api_base.rstrip('/')}/{filename}"
+        accept = (
+            "application/vnd.github.raw+json"
+            if "api.github.com" in url
+            else "application/json, */*"
+        )
         headers = {
             "User-Agent": "si-bot-endfield",
-            "Accept": "application/vnd.github.raw+json",
+            "Accept": accept,
         }
-        try:
-            async with session.get(
-                url,
-                headers=headers,
-                proxy=proxy_for_url(url, self._proxy_url, self._direct_domains),
-                timeout=aiohttp.ClientTimeout(total=45),
-            ) as resp:
+        timeout = aiohttp.ClientTimeout(total=300, sock_connect=20, sock_read=60)
+        proxy = proxy_for_url(url, self._proxy_url, self._direct_domains)
+
+        async def _once() -> Any:
+            async with session.get(url, headers=headers, proxy=proxy, timeout=timeout) as resp:
                 if resp.status >= 400:
-                    if required:
-                        raise RuntimeError(f"Failed to fetch {filename}: HTTP {resp.status}")
-                    return {}
+                    raise RuntimeError(f"下载 {filename} 失败 (HTTP {resp.status})")
                 return await resp.json(content_type=None)
-        except Exception:
-            if required:
-                raise
+
+        async def _run() -> Any:
+            last_exc: Exception | None = None
+            for attempt in range(2):
+                try:
+                    return await _once()
+                except TimeoutError as exc:
+                    last_exc = RuntimeError(
+                        f"下载 {filename} 超时（请检查 OVERSEAS_PROXY 代理连接与网速）"
+                    )
+                    last_exc.__cause__ = exc
+                except aiohttp.ClientError as exc:
+                    last_exc = RuntimeError(f"下载 {filename} 网络异常: {exc}")
+                    last_exc.__cause__ = exc
+                except Exception as exc:
+                    last_exc = exc
+                    break
+                if attempt == 0:
+                    await asyncio.sleep(1.0)
+            if required and last_exc is not None:
+                raise last_exc
+            if last_exc is not None:
+                logger.warning("Optional table %s skipped: %s", filename, last_exc)
             return {}
+
+        if sem is None:
+            return await _run()
+        async with sem:
+            return await _run()
 
     async def sync_from_github(
         self,
         session: aiohttp.ClientSession,
         api_base: str,
     ) -> dict[str, int]:
-        """Download EndfieldData TableCfg files, resolve CN i18n, and persist compact cache."""
-        i18n_raw = await self._fetch_table(session, api_base, "I18nTextTable_CN.json")
+        """Download EndfieldData TableCfg files concurrently, resolve CN i18n, and persist cache."""
+        sem = asyncio.Semaphore(4)
+        (
+            i18n_raw,
+            char_tbl,
+            wpn_tbl,
+            equip_tbl,
+            suit_tbl,
+            item_tbl,
+            gem_tbl,
+            gem_tag_id_tbl,
+            gem_wpn_tbl,
+            energy_tbl,
+            craft_tbl,
+            building_tbl,
+        ) = await asyncio.gather(
+            self._fetch_table(session, api_base, "I18nTextTable_CN.json", sem=sem),
+            self._fetch_table(session, api_base, "CharacterTable.json", required=True, sem=sem),
+            self._fetch_table(session, api_base, "WeaponBasicTable.json", required=True, sem=sem),
+            self._fetch_table(session, api_base, "EquipTable.json", sem=sem),
+            self._fetch_table(session, api_base, "EquipSuitTable.json", sem=sem),
+            self._fetch_table(session, api_base, "ItemTable.json", sem=sem),
+            self._fetch_table(session, api_base, "GemTable.json", sem=sem),
+            self._fetch_table(session, api_base, "GemTagIdTable.json", sem=sem),
+            self._fetch_table(session, api_base, "GemTagKeyToWeaponTable.json", sem=sem),
+            self._fetch_table(session, api_base, "WorldEnergyPointGroupTable.json", sem=sem),
+            self._fetch_table(session, api_base, "FactoryMachineCraftTable.json", sem=sem),
+            self._fetch_table(session, api_base, "FactoryBuildingTable.json", sem=sem),
+        )
         i18n: dict[str, str] = (
             {str(k): str(v) for k, v in i18n_raw.items()}
             if isinstance(i18n_raw, dict)
             else {}
         )
-
-        char_tbl = await self._fetch_table(session, api_base, "CharacterTable.json", required=True)
-        wpn_tbl = await self._fetch_table(session, api_base, "WeaponBasicTable.json", required=True)
-        equip_tbl = await self._fetch_table(session, api_base, "EquipTable.json")
-        suit_tbl = await self._fetch_table(session, api_base, "EquipSuitTable.json")
-        item_tbl = await self._fetch_table(session, api_base, "ItemTable.json")
-        gem_tbl = await self._fetch_table(session, api_base, "GemTable.json")
-        gem_tag_id_tbl = await self._fetch_table(session, api_base, "GemTagIdTable.json")
-        gem_wpn_tbl = await self._fetch_table(session, api_base, "GemTagKeyToWeaponTable.json")
-        energy_tbl = await self._fetch_table(
-            session, api_base, "WorldEnergyPointGroupTable.json"
-        )
-        craft_tbl = await self._fetch_table(session, api_base, "FactoryMachineCraftTable.json")
-        building_tbl = await self._fetch_table(session, api_base, "FactoryBuildingTable.json")
 
         compiled = self.compile_tables(
             i18n=i18n,
