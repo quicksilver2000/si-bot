@@ -61,6 +61,7 @@ class Settings(BaseSettings):
     overseas_proxy: str = Field(default="", alias="OVERSEAS_PROXY")
     https_proxy: str = Field(default="", alias="HTTPS_PROXY")
     direct_domains: str = Field(default="", alias="DIRECT_DOMAINS")
+    auto_sync_menu_panel: bool = Field(default=True, alias="AUTO_SYNC_MENU_PANEL")
 
     @property
     def qq_api_base(self) -> str:

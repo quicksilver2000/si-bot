@@ -3,6 +3,7 @@
 from .api import QQRestClient, strip_urls
 from .auth import QQTokenManager
 from .gateway import QQGatewayClient
+from .menu import sync_menu_and_panels
 from .models import Attachment, MessageEvent
 
 __all__ = [
@@ -12,4 +13,5 @@ __all__ = [
     "QQRestClient",
     "QQTokenManager",
     "strip_urls",
+    "sync_menu_and_panels",
 ]

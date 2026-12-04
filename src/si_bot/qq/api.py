@@ -62,6 +62,7 @@ class QQRestClient:
         method: str,
         path: str,
         *,
+        params: dict[str, Any] | None = None,
         json_body: dict[str, Any] | None = None,
         retry_auth: bool = True,
     ) -> dict[str, Any]:
@@ -74,13 +75,20 @@ class QQRestClient:
         async with self._session.request(
             method,
             url,
+            params=params,
             json=json_body,
             headers=headers,
             timeout=aiohttp.ClientTimeout(total=30),
         ) as resp:
             if resp.status == 401 and retry_auth:
                 await self._token_manager.get_token(force_refresh=True)
-                return await self._request(method, path, json_body=json_body, retry_auth=False)
+                return await self._request(
+                    method,
+                    path,
+                    params=params,
+                    json_body=json_body,
+                    retry_auth=False,
+                )
 
             text = await resp.text()
             if resp.status >= 400:
@@ -179,3 +187,56 @@ class QQRestClient:
             body["msg_id"] = msg_id
         path = f"{self._endpoint_prefix(scene, target_openid)}/messages"
         return await self._request("POST", path, json_body=body)
+
+    # === Custom Menu & Command Panels ===
+
+    async def get_menu(self) -> dict[str, Any]:
+        """Fetch global C2C custom menu configuration (`GET /v2/menu`)."""
+        return await self._request("GET", "/v2/menu")
+
+    async def put_menu(self, items: list[dict[str, Any]]) -> dict[str, Any]:
+        """Overwrite global C2C custom menu (`PUT /v2/menu`)."""
+        return await self._request("PUT", "/v2/menu", json_body={"menu": {"items": items}})
+
+    async def list_panels(self, scope: str, limit: int = 20) -> list[dict[str, Any]]:
+        """List command panels for a scope (`group` | `c2c` | `channel` | `dm`)."""
+        data = await self._request(
+            "GET",
+            "/v2/panels",
+            params={"scope": scope, "limit": limit},
+        )
+        panels = data.get("panels") or data.get("list") or []
+        return [p for p in panels if isinstance(p, dict)]
+
+    async def create_panel(
+        self,
+        scope: str,
+        items: list[dict[str, Any]],
+        *,
+        remark: str,
+        target_type: str = "all",
+    ) -> dict[str, Any]:
+        """Create a command panel (`POST /v2/panels`)."""
+        return await self._request(
+            "POST",
+            "/v2/panels",
+            json_body={
+                "scope": scope,
+                "target_type": target_type,
+                "panel": {"remark": remark, "items": items},
+            },
+        )
+
+    async def update_panel(
+        self,
+        panel_id: str,
+        items: list[dict[str, Any]],
+        *,
+        remark: str,
+    ) -> dict[str, Any]:
+        """Update an existing command panel (`PUT /v2/panels/{panel_id}`)."""
+        return await self._request(
+            "PUT",
+            f"/v2/panels/{panel_id}",
+            json_body={"panel": {"remark": remark, "items": items}},
+        )

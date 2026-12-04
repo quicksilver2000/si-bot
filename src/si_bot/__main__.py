@@ -24,7 +24,7 @@ from si_bot.integrations import (
     SklandClient,
 )
 from si_bot.plugins import register_all_plugins
-from si_bot.qq import QQGatewayClient, QQRestClient, QQTokenManager
+from si_bot.qq import QQGatewayClient, QQRestClient, QQTokenManager, sync_menu_and_panels
 
 
 @dataclass
@@ -42,6 +42,8 @@ class BotApplication:
     async def start(self) -> None:
         await self.db.connect()
         self.scheduler.start()
+        if self.settings.auto_sync_menu_panel:
+            await sync_menu_and_panels(self.rest)
         await self.gateway.run_forever()
 
     async def close(self) -> None:

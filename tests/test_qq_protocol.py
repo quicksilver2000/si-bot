@@ -12,7 +12,15 @@ from aiohttp import test_utils, web
 from si_bot.config import Settings
 from si_bot.db import Database
 from si_bot.framework import BotRouter, CommandContext
-from si_bot.qq import MessageEvent, QQGatewayClient, QQRestClient, QQTokenManager, strip_urls
+from si_bot.qq import (
+    MessageEvent,
+    QQGatewayClient,
+    QQRestClient,
+    QQTokenManager,
+    strip_urls,
+    sync_menu_and_panels,
+)
+from si_bot.qq.menu import build_default_c2c_menu, build_default_panel_items
 
 
 def test_strip_urls_replaces_http_links() -> None:
@@ -189,3 +197,113 @@ async def test_gateway_handles_hello_identify_and_dispatch() -> None:
         assert len(dispatched) == 1
         assert dispatched[0].scene == "c2c"
         assert dispatched[0].user_openid == "U_PRIVATE"
+
+
+def _qq_char_width(s: str) -> int:
+    return sum(2 if ord(ch) > 127 else 1 for ch in s)
+
+
+def test_menu_and_panel_payloads_respect_qq_limits() -> None:
+    menu = build_default_c2c_menu()
+    assert 1 <= len(menu) <= 10
+    for item in menu:
+        assert _qq_char_width(item["name"]) <= 10
+        if item["type"] == "menu":
+            subs = item["sub_menu_items"]
+            assert 1 <= len(subs) <= 5
+            for sub in subs:
+                assert _qq_char_width(sub["name"]) <= 14
+
+    for scope in ("group", "c2c"):
+        panel = build_default_panel_items(scope)
+        assert 1 <= len(panel) <= 20
+        for p in panel:
+            assert len(p["name"]) <= 14
+            assert len(p["desc"]) <= 30
+
+
+async def test_sync_menu_and_panels_create_idempotent_and_resilient() -> None:
+    state: dict[str, object] = {"menu": [], "panels": {"group": [], "c2c": []}}
+    calls: list[str] = []
+
+    async def handle_get_menu(_req: web.Request) -> web.Response:
+        calls.append("GET /v2/menu")
+        return web.json_response({"menu": {"items": state["menu"]}})
+
+    async def handle_put_menu(request: web.Request) -> web.Response:
+        calls.append("PUT /v2/menu")
+        body = await request.json()
+        state["menu"] = body["menu"]["items"]
+        return web.json_response({"version": 1})
+
+    async def handle_get_panels(request: web.Request) -> web.Response:
+        scope = request.query.get("scope", "group")
+        calls.append(f"GET /v2/panels?scope={scope}")
+        panels = state["panels"][scope]  # type: ignore[index]
+        return web.json_response({"panels": panels})
+
+    async def handle_post_panel(request: web.Request) -> web.Response:
+        body = await request.json()
+        scope = body["scope"]
+        calls.append(f"POST /v2/panels:{scope}")
+        panel_obj = {
+            "panel_id": f"pid_{scope}",
+            "target_type": body["target_type"],
+            "remark": body["panel"]["remark"],
+            "items": body["panel"]["items"],
+        }
+        state["panels"][scope].append(panel_obj)  # type: ignore[index]
+        return web.json_response({"panel_id": f"pid_{scope}"})
+
+    async def handle_put_panel(request: web.Request) -> web.Response:
+        pid = request.match_info["panel_id"]
+        calls.append(f"PUT /v2/panels/{pid}")
+        body = await request.json()
+        for scope_list in state["panels"].values():  # type: ignore[union-attr]
+            for p in scope_list:
+                if p["panel_id"] == pid:
+                    p["items"] = body["panel"]["items"]
+        return web.json_response({"version": 2})
+
+    app = web.Application()
+    app.router.add_get("/v2/menu", handle_get_menu)
+    app.router.add_put("/v2/menu", handle_put_menu)
+    app.router.add_get("/v2/panels", handle_get_panels)
+    app.router.add_post("/v2/panels", handle_post_panel)
+    app.router.add_put("/v2/panels/{panel_id}", handle_put_panel)
+
+    fake_token_mgr = AsyncMock()
+    fake_token_mgr.get_token = AsyncMock(return_value="tok_menu")
+
+    async with test_utils.TestServer(app) as server:
+        async with aiohttp.ClientSession() as session:
+            client = QQRestClient(session, fake_token_mgr, api_base=str(server.make_url("")))
+
+            # 1. First boot creates menu + group/c2c panels
+            res1 = await sync_menu_and_panels(client)
+            assert res1 == {"menu": "updated", "panel_group": "created", "panel_c2c": "created"}
+
+            # 2. Second boot is idempotent (no PUT/POST)
+            calls.clear()
+            res2 = await sync_menu_and_panels(client)
+            assert res2 == {"menu": "unchanged", "panel_group": "unchanged", "panel_c2c": "unchanged"}
+            assert not any(c.startswith(("PUT", "POST")) for c in calls)
+
+            # 3. Drifted existing panel triggers PUT /v2/panels/{panel_id}
+            state["panels"]["group"][0]["items"] = []  # type: ignore[index]
+            res3 = await sync_menu_and_panels(client)
+            assert res3["panel_group"] == "updated"
+
+    # 4. Permission/network errors never raise or crash startup
+    err_app = web.Application()
+    err_app.router.add_get("/v2/menu", lambda _r: web.Response(status=403, text="forbidden"))
+    err_app.router.add_get("/v2/panels", lambda _r: web.Response(status=500, text="server err"))
+    async with test_utils.TestServer(err_app) as err_server:
+        async with aiohttp.ClientSession() as session:
+            err_client = QQRestClient(
+                session, fake_token_mgr, api_base=str(err_server.make_url(""))
+            )
+            res_err = await sync_menu_and_panels(err_client)
+            assert res_err["menu"].startswith("skipped")
+            assert res_err["panel_group"].startswith("skipped")
+            assert res_err["panel_c2c"].startswith("skipped")

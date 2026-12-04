@@ -9,6 +9,7 @@
 1. **QQ 官方 API v2 原生 WebSocket 接入**
    - 无需公网域名与备案，内网 NAS 直接连 QQ 网关；
    - 自动刷新 `AppAccessToken`、WebSocket `Identify` / `Resume` / 心跳保活、断线指数退避重连；
+   - **启动自动初始化菜单与指令面板**：默认开机自动下发单聊底部自定义菜单（`PUT /v2/menu`）及群聊/单聊 `/` 快捷指令面板（`POST/PUT /v2/panels`），免去后台手动逐条配置；
    - 群聊富媒体使用 `file_data`（Base64）直传并严格递增 `msg_seq`，规避群聊外链拦截。
 2. **终末地工业风 Pillow 轻量渲染**
    - 暗色终端协议 UI 卡片，ARM64 镜像体积小、内存占用低（无需浏览器内核）。

@@ -15,6 +15,7 @@ services:
       SIGNIN_CRON_MINUTE: "15" # 每日森空岛自动签到（分钟）
       COMMAND_PREFIXES: "/,!"
       BOT_ADMIN_OPENIDS: "" # 可选：超级管理员 user_openid，多个逗号分隔
+      AUTO_SYNC_MENU_PANEL: "true" # 启动时自动初始化QQ单聊自定义菜单与群/单聊斜杠指令面板
       LOG_LEVEL: "INFO"
 
       # === 持久化路径（镜像内置默认数据在 /app/defaults，/app/data 仅存数据库与同步缓存） ===
