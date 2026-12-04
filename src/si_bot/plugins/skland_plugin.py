@@ -59,6 +59,24 @@ def _filter_profile_chars(
     return matched, f"筛选：{raw_filter.strip()}"
 
 
+async def _fetch_avatars(
+    skland: SklandClient, urls: set[str], cache_dir: Any
+) -> dict[str, bytes]:
+    avatars: dict[str, bytes] = {}
+    if not urls:
+        return avatars
+    sem = asyncio.Semaphore(8)
+
+    async def _one(u: str) -> tuple[str, bytes | None]:
+        async with sem:
+            return u, await skland.fetch_avatar_bytes(u, cache_dir=cache_dir)
+
+    for u, data in await asyncio.gather(*(_one(u) for u in urls)):
+        if data:
+            avatars[u] = data
+    return avatars
+
+
 async def _bind_with_hg_token(
     db: Database,
     skland: SklandClient,
@@ -378,19 +396,7 @@ def register_skland_plugin(router: BotRouter, scheduler: DailyScheduler) -> None
             for ch in shown
             if ch.get("avatar_url")
         }
-        avatars: dict[str, bytes] = {}
-        if urls:
-            sem = asyncio.Semaphore(8)
-
-            async def _fetch_one(u: str) -> tuple[str, bytes | None]:
-                async with sem:
-                    return u, await skland.fetch_avatar_bytes(
-                        u, cache_dir=ctx.settings.cache_dir
-                    )
-
-            for u, data in await asyncio.gather(*(_fetch_one(u) for u in urls)):
-                if data:
-                    avatars[u] = data
+        avatars = await _fetch_avatars(skland, urls, ctx.settings.cache_dir)
 
         six_count = sum(1 for c in all_chars if int(c.get("rarity") or 0) >= 6)
         five_count = sum(1 for c in all_chars if int(c.get("rarity") or 0) == 5)
@@ -434,8 +440,28 @@ def register_skland_plugin(router: BotRouter, scheduler: DailyScheduler) -> None
     )
     async def cmd_spaceship(ctx: CommandContext) -> None:
         data = await _fetch_card_or_notify(ctx)
-        if data is not None:
-            await ctx.reply_image(render_spaceship_card(data["nickname"], data["spaceship"]))
+        if data is None:
+            return
+        spaceship = data["spaceship"]
+        rooms = spaceship.get("rooms") or []
+        gamedata = ctx.services.get("gamedata")
+        urls: set[str] = set()
+        for rm in rooms:
+            for member in rm.get("staff") or []:
+                if not isinstance(member, dict):
+                    continue
+                cid = str(member.get("char_id") or "")
+                if gamedata is not None and cid and str(member.get("name", "")).startswith("chr_"):
+                    op = gamedata.find_operator(cid)
+                    if op and op.get("name"):
+                        member["name"] = str(op["name"])
+                if member.get("avatar_url"):
+                    urls.add(str(member["avatar_url"]))
+        skland: SklandClient = ctx.services["skland"]
+        avatars = await _fetch_avatars(skland, urls, ctx.settings.cache_dir)
+        await ctx.reply_image(
+            render_spaceship_card(data["nickname"], spaceship, avatars=avatars)
+        )
 
     @router.command(
         "domain",

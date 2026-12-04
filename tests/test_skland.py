@@ -648,3 +648,156 @@ async def test_skland_profile_shows_all_six_stars_filters_five_stars_and_renders
                 assert len(list((cache_dir / "skland_avatars").glob("*.img"))) == 18
     finally:
         await db.close()
+
+
+async def test_skland_spaceship_parses_room_types_hub_level_and_staff_avatars(
+    tmp_path: Path,
+) -> None:
+    av_buf = io.BytesIO()
+    Image.new("RGBA", (96, 96), (56, 189, 248, 255)).save(av_buf, format="PNG")
+    av_png = av_buf.getvalue()
+
+    async def handle_card(request: web.Request) -> web.Response:
+        base_url = f"http://{request.host}"
+        return web.json_response(
+            {
+                "code": 0,
+                "data": {
+                    "detail": {
+                        "base": {"name": "帝江管理员", "level": 52, "roleId": "EF_SHIP"},
+                        "dungeon": {"curStamina": 120, "maxStamina": 240, "maxTs": 0},
+                        "chars": [
+                            {
+                                "id": "hash_laevat",
+                                "level": 90,
+                                "charData": {
+                                    "id": "hash_laevat",
+                                    "name": "莱万汀",
+                                    "rarity": {"value": 6},
+                                    "avatarSqUrl": f"{base_url}/av/laevat.png",
+                                    "abilityTalents": [{"id": "chr_0016_laevat_1"}],
+                                },
+                                "weapon": {"weaponData": {"name": "熔铸火焰"}},
+                            },
+                            {
+                                "id": "char_perlica_hash",
+                                "level": 80,
+                                "charData": {
+                                    "id": "char_perlica_hash",
+                                    "name": "佩丽卡",
+                                    "rarity": {"value": 5},
+                                    "avatarSqUrl": f"{base_url}/av/perlica.png",
+                                },
+                                "weapon": {"weaponData": {"name": "协议手杖"}},
+                            },
+                        ],
+                        "spaceShip": {
+                            "rooms": [
+                                {"id": "rm_3", "type": 3, "level": 2, "chars": []},
+                                {
+                                    "id": "rm_1_b",
+                                    "type": 1,
+                                    "level": 3,
+                                    "chars": [
+                                        {
+                                            "charId": "char_perlica_hash",
+                                            "favorability": 12,
+                                            "physicalStrength": 88,
+                                        }
+                                    ],
+                                },
+                                {
+                                    "id": "rm_0",
+                                    "type": 0,
+                                    "level": 5,
+                                    "chars": [
+                                        {
+                                            "charId": "chr_0016_laevat",
+                                            "favorability": 20,
+                                            "physicalStrength": 95,
+                                        }
+                                    ],
+                                },
+                                {"id": "rm_2", "type": 2, "level": 4, "chars": []},
+                                {"id": "rm_5", "type": 5, "level": 2, "chars": []},
+                                {"id": "rm_1_a", "type": 1, "level": 3, "chars": []},
+                            ]
+                        },
+                    }
+                },
+            }
+        )
+
+    async def handle_avatar(_request: web.Request) -> web.Response:
+        return web.Response(body=av_png, content_type="image/png")
+
+    app = web.Application()
+    app.router.add_get("/api/v1/game/endfield/card/detail", handle_card)
+    app.router.add_get("/av/{name}", handle_avatar)
+
+    cache_dir = tmp_path / "cache"
+    db = Database(tmp_path / "ship.db")
+    await db.connect()
+    try:
+        await db.upsert_skland_account(
+            user_openid="U_SHIP",
+            hg_token="HG",
+            cred="CRED_S",
+            sign_token="SIGN_S",
+            role_id="EF_SHIP",
+            server_id="1",
+            nickname="帝江管理员",
+            auto_signin=True,
+        )
+        async with test_utils.TestServer(app) as server:
+            async with aiohttp.ClientSession() as session:
+                client = SklandClient(session)
+                client.ZONAI_BASE = str(server.make_url("")).rstrip("/")  # type: ignore[misc]
+
+                card = await client.get_endfield_card(
+                    "CRED_S", "SIGN_S", role_id="EF_SHIP", server_id="1"
+                )
+                ship = card["spaceship"]
+                assert ship["control_level"] == 5
+                assert [r["name"] for r in ship["rooms"]] == [
+                    "总控中枢",
+                    "线索交换",
+                    "制造舱 I",
+                    "制造舱 II",
+                    "培养舱",
+                    "会客厅",
+                ]
+                assert ship["total_staff"] == 2
+                staff_names = [m["name"] for r in ship["rooms"] for m in r["staff"]]
+                assert staff_names == ["莱万汀", "佩丽卡"]
+
+                api = AsyncMock(spec=QQRestClient)
+                api.send_image = AsyncMock(return_value={})
+                api.send_text = AsyncMock(return_value={})
+                router = BotRouter(
+                    api=api,
+                    db=db,
+                    settings=Settings(DB_PATH=tmp_path / "ship.db", CACHE_DIR=cache_dir),
+                    services={"skland": client},
+                )
+                scheduler = DailyScheduler("Asia/Shanghai")
+                skland_plugin.register_skland_plugin(router, scheduler)
+
+                ev = MessageEvent.from_dispatch(
+                    "GROUP_AT_MESSAGE_CREATE",
+                    {
+                        "id": "m_ship",
+                        "content": "/帝江号查询",
+                        "group_openid": "G_SHIP",
+                        "author": {"member_openid": "U_SHIP"},
+                    },
+                )
+                assert ev is not None
+                await router.handle_event(ev)
+                assert api.send_image.await_count == 1
+                png_bytes = bytes(api.send_image.await_args.args[2])
+                assert png_bytes.startswith(b"\x89PNG")
+                with Image.open(io.BytesIO(png_bytes)) as rendered:
+                    assert rendered.height > 650
+    finally:
+        await db.close()

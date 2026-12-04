@@ -5,6 +5,7 @@ from __future__ import annotations
 import hashlib
 import hmac
 import json
+import re
 import time
 from pathlib import Path
 from typing import Any
@@ -14,6 +15,18 @@ import aiohttp
 
 SKLAND_APP_CODE = "4ca99fa6b56cc2ba"
 DEFAULT_VNAME = "1.5.1"
+
+_SPACESHIP_ROOM_NAMES: dict[int, str] = {
+    0: "总控中枢",
+    1: "制造舱",
+    2: "培养舱",
+    3: "会客厅",
+    5: "线索交换",
+}
+_SPACESHIP_ROOM_ORDER: dict[int, int] = {0: 0, 5: 1, 1: 2, 2: 3, 3: 4}
+_ROMAN_NUMS: tuple[str, ...] = ("I", "II", "III", "IV", "V", "VI")
+_TALENT_SUFFIX_RE = re.compile(r"_\d+$")
+_CHR_NUM_RE = re.compile(r"^(chr_\d+)")
 
 
 class SklandError(RuntimeError):
@@ -587,6 +600,7 @@ class SklandClient:
             recover_text = "恢复中"
 
         chars: list[dict[str, Any]] = []
+        char_lookup: dict[str, dict[str, str]] = {}
         for c in chars_raw:
             char_data = c.get("charData") or c
             weapon_obj = c.get("weapon") or {}
@@ -596,10 +610,38 @@ class SklandClient:
                 rarity_val = int(rarity_raw.get("value", 5) or 5)
             else:
                 rarity_val = int(rarity_raw or 5)
+            ch_id = str(c.get("id") or char_data.get("id") or "")
+            ch_name = str(char_data.get("name") or c.get("name") or "未知干员")
+            av_url = str(
+                char_data.get("avatarRtUrl")
+                or char_data.get("avatarSqUrl")
+                or char_data.get("illustrationUrl")
+                or ""
+            )
+            sq_url = str(
+                char_data.get("avatarSqUrl")
+                or char_data.get("avatarRtUrl")
+                or char_data.get("illustrationUrl")
+                or ""
+            )
+            lookup_entry = {"name": ch_name, "avatar_url": sq_url}
+            for key_id in (c.get("id"), c.get("charId"), char_data.get("id")):
+                if key_id:
+                    char_lookup[str(key_id)] = lookup_entry
+            for tal in char_data.get("abilityTalents") or []:
+                if isinstance(tal, dict) and tal.get("id"):
+                    t_id = str(tal["id"])
+                    chr_code = _TALENT_SUFFIX_RE.sub("", t_id)
+                    if chr_code:
+                        char_lookup.setdefault(chr_code, lookup_entry)
+                    m_num = _CHR_NUM_RE.match(t_id)
+                    if m_num:
+                        char_lookup.setdefault(m_num.group(1), lookup_entry)
+
             chars.append(
                 {
-                    "id": str(c.get("id") or char_data.get("id") or ""),
-                    "name": char_data.get("name") or c.get("name") or "未知干员",
+                    "id": ch_id,
+                    "name": ch_name,
                     "level": int(c.get("level") or char_data.get("level") or 1),
                     "rarity": rarity_val,
                     "potential": int(c.get("potentialLevel", c.get("potential", 0)) or 0),
@@ -608,38 +650,129 @@ class SklandClient:
                     "element": _val_str(char_data.get("property")),
                     "weapon": weapon_data.get("name") or "-",
                     "weapon_level": int(weapon_obj.get("level", 0) or 0),
-                    "avatar_url": str(
-                        char_data.get("avatarRtUrl")
-                        or char_data.get("avatarSqUrl")
-                        or char_data.get("illustrationUrl")
-                        or ""
-                    ),
+                    "avatar_url": av_url,
                 }
             )
+
+        def _room_type_int(raw_type: Any) -> int:
+            if isinstance(raw_type, int) and not isinstance(raw_type, bool):
+                return raw_type
+            if isinstance(raw_type, str) and raw_type.strip().isdigit():
+                return int(raw_type.strip())
+            return -1
+
+        def _resolve_crew_member(entry: Any) -> dict[str, Any]:
+            if isinstance(entry, str):
+                hit = char_lookup.get(entry) or {}
+                return {
+                    "char_id": entry,
+                    "name": hit.get("name") or entry,
+                    "avatar_url": hit.get("avatar_url") or "",
+                }
+            if isinstance(entry, dict):
+                cid = str(entry.get("charId") or entry.get("id") or "")
+                hit = char_lookup.get(cid)
+                if hit is None and cid.startswith("chr_"):
+                    m_num = _CHR_NUM_RE.match(cid)
+                    if m_num:
+                        hit = char_lookup.get(m_num.group(1))
+                resolved_name = (
+                    (hit or {}).get("name")
+                    or str(entry.get("name") or "")
+                    or (cid[:14] if cid else "干员")
+                )
+                av = (hit or {}).get("avatar_url") or str(entry.get("avatarUrl") or "")
+                out: dict[str, Any] = {
+                    "char_id": cid,
+                    "name": resolved_name,
+                    "avatar_url": av,
+                }
+                if entry.get("favorability") is not None:
+                    out["favorability"] = int(entry["favorability"])
+                if entry.get("physicalStrength") is not None:
+                    out["physical_strength"] = int(round(float(entry["physicalStrength"])))
+                return out
+            return {"char_id": "", "name": "干员", "avatar_url": ""}
 
         space_raw = detail.get("spaceShip") or detail.get("spaceship") or {}
         rooms_raw = space_raw.get("rooms")
         rooms_list: list[dict[str, Any]] = []
+        hub_level_from_rooms: int | None = None
         if isinstance(rooms_raw, list):
-            for rm in rooms_raw:
-                if isinstance(rm, dict):
-                    staff = rm.get("chars") or rm.get("staff") or []
-                    rooms_list.append(
-                        {
-                            "name": str(rm.get("name") or rm.get("roomName") or rm.get("type") or "舱室"),
-                            "level": int(rm.get("level", 1) or 1),
-                            "type": str(rm.get("type") or "设施"),
-                            "staff_count": len(staff) if isinstance(staff, list) else int(staff or 0),
-                            "status": str(rm.get("status") or "运转中"),
-                        }
+            dict_rooms = [rm for rm in rooms_raw if isinstance(rm, dict)]
+            dict_rooms.sort(
+                key=lambda rm: (
+                    _SPACESHIP_ROOM_ORDER.get(_room_type_int(rm.get("type")), 99),
+                    str(rm.get("id") or ""),
+                )
+            )
+            type_counts: dict[int, int] = {}
+            for rm in dict_rooms:
+                rt = _room_type_int(rm.get("type"))
+                if rt >= 0:
+                    type_counts[rt] = type_counts.get(rt, 0) + 1
+            type_seen: dict[int, int] = {}
+
+            for rm in dict_rooms:
+                rt = _room_type_int(rm.get("type"))
+                lv = int(rm.get("level", 1) or 1)
+                explicit_name = str(rm.get("name") or rm.get("roomName") or "").strip()
+                if explicit_name:
+                    room_name = explicit_name
+                else:
+                    base_name = _SPACESHIP_ROOM_NAMES.get(
+                        rt, f"舱室({rm.get('type', '?')})"
                     )
+                    if rt >= 0 and type_counts.get(rt, 0) > 1:
+                        idx = type_seen.get(rt, 0)
+                        type_seen[rt] = idx + 1
+                        suffix = _ROMAN_NUMS[idx] if idx < len(_ROMAN_NUMS) else str(idx + 1)
+                        room_name = f"{base_name} {suffix}"
+                    else:
+                        room_name = base_name
+                if hub_level_from_rooms is None and (
+                    rt == 0 or "总控" in room_name or "中枢" in room_name
+                ):
+                    hub_level_from_rooms = lv
+
+                staff_raw = rm.get("chars") or rm.get("staff") or []
+                if isinstance(staff_raw, list):
+                    staff_members = [_resolve_crew_member(ch) for ch in staff_raw]
+                    staff_count = len(staff_members)
+                else:
+                    staff_members = []
+                    staff_count = int(staff_raw or 0)
+                status_text = str(
+                    rm.get("status") or ("运转中" if staff_count > 0 else "空闲中")
+                )
+                rooms_list.append(
+                    {
+                        "name": room_name,
+                        "level": lv,
+                        "type": str(rm.get("type") if rm.get("type") is not None else "设施"),
+                        "staff_count": staff_count,
+                        "staff": staff_members,
+                        "status": status_text,
+                    }
+                )
+
+        control_level = int(
+            space_raw.get("controlCenterLevel")
+            or space_raw.get("level")
+            or hub_level_from_rooms
+            or 1
+        )
+        if not isinstance(rooms_raw, list) and rooms_raw:
+            summary_str = str(rooms_raw)
+        elif rooms_list:
+            summary_str = f"中枢Lv.{control_level} · {len(rooms_list)} 舱室"
+        else:
+            summary_str = "0 舱室"
         spaceship = {
-            "control_level": int(
-                space_raw.get("controlCenterLevel") or space_raw.get("level") or 1
-            ),
+            "control_level": control_level,
             "rooms": rooms_list,
             "total_staff": sum(int(r.get("staff_count", 0)) for r in rooms_list),
-            "summary": str(rooms_raw) if not isinstance(rooms_raw, list) and rooms_raw else f"{len(rooms_list)} 舱室",
+            "summary": summary_str,
         }
 
         domains_raw = detail.get("domain") or detail.get("domains") or []

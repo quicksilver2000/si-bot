@@ -1081,37 +1081,129 @@ def render_puzzle_card(puzzle_name: str, solution: dict[str, Any]) -> bytes:
     return image_to_png_bytes(img)
 
 
-def render_spaceship_card(nickname: str, spaceship: dict[str, Any]) -> bytes:
-    """Render Dijiang spaceship rooms and stationed staff card."""
-    width = 860
-    rooms: list[dict[str, Any]] = spaceship.get("rooms") or []
-    height = max(340, 230 + max(1, len(rooms)) * 48)
+def render_spaceship_card(
+    nickname: str,
+    spaceship: dict[str, Any],
+    *,
+    avatars: dict[str, bytes] | None = None,
+) -> bytes:
+    """Render Dijiang spaceship rooms and stationed staff card cleanly without overflow."""
+    width = 920
+    rooms: list[dict[str, Any]] = (spaceship.get("rooms") or [])[:12]
+    room_heights = [104 if (rm.get("staff") or []) else 60 for rm in rooms]
+    body_h = sum(h + 12 for h in room_heights) if rooms else 120
+    height = 104 + 84 + body_h + 54
     img, draw = create_canvas(width, height)
     y = draw_header(draw, width, f"帝江号建设情报 // {nickname}")
 
-    draw_panel(draw, (24, y, width - 24, y + 72), accent=YELLOW)
+    draw_panel(draw, (24, y, width - 24, y + 68), accent=YELLOW)
     draw.text(
         (42, y + 22),
-        f"总控中枢 Lv.{spaceship.get('control_level', 1)}   |   舱室数: {len(rooms)}   |   驻守干员: {spaceship.get('total_staff', 0)}",
+        f"总控中枢 Lv.{spaceship.get('control_level', 1)}   |   舱室数: {len(rooms)}   |   驻守干员: {spaceship.get('total_staff', 0)} 人",
         font=get_font(19),
         fill=YELLOW,
     )
-    y += 90
+    y += 84
 
-    box_h = 54 + max(1, len(rooms)) * 46
-    draw_panel(draw, (24, y, width - 24, y + box_h), accent=CYAN)
-    draw.text((42, y + 12), "舱室运转详情", font=get_font(18), fill=CYAN)
-    ry = y + 44
     if not rooms:
-        draw.text((42, ry + 4), f"概览状态：{spaceship.get('summary', '暂无详细舱室数据')}", font=get_font(17), fill=MUTED)
-    else:
-        for rm in rooms[:10]:
-            row_bg = PANEL_ALT if (rooms.index(rm) % 2 == 0) else PANEL
-            draw.rectangle([(30, ry), (width - 30, ry + 40)], fill=row_bg)
-            draw.text((44, ry + 9), f"{rm['name']} (Lv.{rm['level']})", font=get_font(17), fill=TEXT)
-            draw.text((380, ry + 10), f"驻守: {rm['staff_count']} 人", font=get_font(16), fill=CYAN)
-            draw.text((620, ry + 10), str(rm.get("status", "运转中")), font=get_font(16), fill=GREEN)
-            ry += 44
+        draw_panel(draw, (24, y, width - 24, y + 104), accent=CYAN)
+        draw.text(
+            (42, y + 38),
+            f"概览状态：{spaceship.get('summary', '暂无详细舱室数据')}",
+            font=get_font(17),
+            fill=MUTED,
+        )
+        draw_footer(draw, width, height)
+        return image_to_png_bytes(img)
+
+    avatar_map = avatars or {}
+    chip_gap = 10
+    chip_w = (width - 84 - chip_gap * 4) // 5
+    for rm, room_h in zip(rooms, room_heights, strict=True):
+        staff: list[dict[str, Any]] = [
+            m if isinstance(m, dict) else {"name": str(m)} for m in (rm.get("staff") or [])
+        ]
+        rm_name = str(rm.get("name") or "舱室")
+        is_hub = "总控" in rm_name or "中枢" in rm_name
+        accent = YELLOW if is_hub else (CYAN if staff else MUTED)
+        draw_panel(draw, (24, y, width - 24, y + room_h), accent=accent)
+
+        draw.text(
+            (42, y + 12),
+            f"{rm_name}   Lv.{rm.get('level', 1)}",
+            font=get_font(19),
+            fill=YELLOW if is_hub else TEXT,
+        )
+        status_str = str(rm.get("status") or ("运转中" if rm.get("staff_count", 0) else "空闲中"))
+        status_col = GREEN if rm.get("staff_count", 0) else MUTED
+        draw.text(
+            (width - 42, y + 14),
+            f"驻守 {rm.get('staff_count', len(staff))} 人  ·  {status_str}",
+            font=get_font(15),
+            fill=status_col,
+            anchor="rt",
+        )
+
+        if staff:
+            cy = y + 46
+            for idx, member in enumerate(staff[:5]):
+                cx0 = 42 + idx * (chip_w + chip_gap)
+                draw_panel(draw, (cx0, cy, cx0 + chip_w, cy + 48), fill=PANEL_ALT, outline=BORDER)
+
+                ax0, ay0, ax1, ay1 = cx0 + 6, cy + 5, cx0 + 44, cy + 43
+                draw.rectangle((ax0, ay0, ax1, ay1), fill=PANEL, outline=accent, width=1)
+                av_url = str(member.get("avatar_url") or "")
+                av_bytes = avatar_map.get(av_url)
+                pasted = False
+                if av_bytes:
+                    try:
+                        with Image.open(io.BytesIO(av_bytes)) as av_raw:
+                            fitted = ImageOps.fit(
+                                av_raw.convert("RGBA"),
+                                (ax1 - ax0 - 2, ay1 - ay0 - 2),
+                                method=Image.Resampling.LANCZOS,
+                                centering=(0.5, 0.2),
+                            )
+                            img.paste(fitted, (ax0 + 1, ay0 + 1), fitted)
+                            pasted = True
+                    except Exception:
+                        pasted = False
+
+                m_name = str(member.get("name") or "干员")
+                if not pasted:
+                    draw.text(
+                        ((ax0 + ax1) // 2, (ay0 + ay1) // 2),
+                        (m_name[:1] or "?").upper(),
+                        font=get_font(18),
+                        fill=accent,
+                        anchor="mm",
+                    )
+
+                tx = cx0 + 50
+                tmax = chip_w - 56
+                draw.text(
+                    (tx, cy + 6),
+                    wrap_text_px(draw, m_name, get_font(14), tmax)[0],
+                    font=get_font(14),
+                    fill=TEXT,
+                )
+                sub_parts: list[str] = []
+                if member.get("physical_strength") is not None:
+                    sub_parts.append(f"体{member['physical_strength']}")
+                if member.get("favorability") is not None:
+                    sub_parts.append(f"好{member['favorability']}")
+                sub_txt = " ".join(sub_parts) or "值守中"
+                draw.text(
+                    (tx, cy + 26),
+                    wrap_text_px(draw, sub_txt, get_font(12), tmax)[0],
+                    font=get_font(12),
+                    fill=CYAN if sub_parts else MUTED,
+                )
+        else:
+            if not rm.get("staff_count"):
+                draw.text((42, y + 36), "当前无驻守干员", font=get_font(13), fill=MUTED)
+
+        y += room_h + 12
 
     draw_footer(draw, width, height)
     return image_to_png_bytes(img)
