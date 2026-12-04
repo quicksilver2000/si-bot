@@ -8,6 +8,7 @@ from .ocr import OcrClient
 from .production import ProductionPlanner
 from .puzzle import PuzzleStore, solve_circuit_puzzle
 from .skland import SklandClient, SklandError, generate_skland_signature
+from .warfarin import WarfarinWikiClient
 
 __all__ = [
     "AiWikiService",
@@ -19,6 +20,7 @@ __all__ = [
     "PuzzleStore",
     "SklandClient",
     "SklandError",
+    "WarfarinWikiClient",
     "analyze_pulls",
     "generate_skland_signature",
     "parse_gacha_input",

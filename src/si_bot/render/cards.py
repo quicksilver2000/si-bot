@@ -2,10 +2,11 @@
 
 from __future__ import annotations
 
+import io
 from typing import TYPE_CHECKING, Any
 
 import qrcode
-from PIL import Image
+from PIL import Image, ImageDraw, ImageOps
 
 from .theme import (
     BORDER,
@@ -60,8 +61,6 @@ def render_help_card(sections: dict[str, list[CommandMeta]]) -> bytes:
 
     # Pre-measure every category & row using a scratch draw context
     scratch_img = Image.new("RGB", (10, 10))
-    from PIL import ImageDraw
-
     scratch_draw = ImageDraw.Draw(scratch_img)
 
     measured_cats: list[tuple[str, list[dict[str, Any]], int]] = []
@@ -449,74 +448,365 @@ def render_production_card(target_item: str, target_rate: float, plan: dict[str,
     return image_to_png_bytes(img)
 
 
-def render_operator_wiki_card(op: dict[str, Any]) -> bytes:
-    """Render Endfield operator wiki profile card."""
-    width = 860
-    desc_lines = wrap_text(str(op.get("desc") or "暂无干员档案描述。"), max_chars=36)[:5]
-    height = 420 + len(desc_lines) * 28
-    img, draw = create_canvas(width, height)
+def _paste_contained_image(
+    canvas: Image.Image,
+    image_bytes: bytes | None,
+    box: tuple[int, int, int, int],
+    *,
+    align_bottom: bool = False,
+) -> bool:
+    """Decode bytes (PNG/WebP/JPG) and alpha-composite fitted inside `box`."""
+    if not image_bytes:
+        return False
+    try:
+        x0, y0, x1, y1 = box
+        bw = max(1, x1 - x0)
+        bh = max(1, y1 - y0)
+        with Image.open(io.BytesIO(image_bytes)) as src:
+            rgba = src.convert("RGBA")
+            fitted = ImageOps.contain(rgba, (bw, bh), Image.Resampling.LANCZOS)
+            px = x0 + (bw - fitted.width) // 2
+            py = (y1 - fitted.height) if align_bottom else (y0 + (bh - fitted.height) // 2)
+            canvas.paste(fitted, (px, py), fitted)
+        return True
+    except Exception:
+        return False
+
+
+def render_operator_wiki_card(
+    op: dict[str, Any],
+    portrait_bytes: bytes | None = None,
+) -> bytes:
+    """Render rich Endfield operator wiki card with portrait, skills, talents, and potentials."""
+    width = 1180
     rarity = int(op.get("rarity", 5) or 5)
     r_color = RARITY_COLORS.get(rarity, CYAN)
-    y = draw_header(draw, width, f"干员档案 // {op.get('name', '未知干员')} ({op.get('eng_name', '')})")
 
-    draw_panel(draw, (24, y, width - 24, y + 94), accent=r_color)
-    draw.text((44, y + 14), f"{'★' * min(rarity, 6)}  {op.get('profession', '-')} · {op.get('weapon_type', '-')}", font=get_font(22), fill=r_color)
-    tags = " / ".join(op.get("tags") or []) or "通用定位"
-    draw.text((44, y + 50), f"所属: {op.get('department', '-')}   |   标签: {tags}", font=get_font(17), fill=TEXT)
-    y += 110
+    font_sec = get_font(18)
+    font_sub = get_font(16)
+    font_body = get_font(14)
 
-    stats = [
-        ("基础生命", str(op.get("base_hp", "-")), GREEN),
-        ("基础攻击", str(op.get("base_atk", "-")), ORANGE),
-        ("基础防御", str(op.get("base_def", "-")), CYAN),
+    scratch = ImageDraw.Draw(Image.new("RGB", (10, 10)))
+
+    # 1. Pre-measure skills section (full width)
+    skills: list[dict[str, str]] = op.get("skills") or []
+    skill_blocks: list[dict[str, Any]] = []
+    skill_max_w = width - 84
+    for sk in skills[:4]:
+        desc_lines = wrap_text_px(scratch, str(sk.get("desc") or "-"), font_body, skill_max_w)[:6]
+        bh = 44 + len(desc_lines) * 20 + 10
+        skill_blocks.append({**sk, "lines": desc_lines, "height": bh})
+    skills_total_h = sum(b["height"] + 10 for b in skill_blocks)
+
+    # 2. Pre-measure bottom 2-column section
+    col_w = (width - 64) // 2
+    col_text_w = col_w - 44
+
+    talents: list[dict[str, str]] = op.get("talents") or []
+    talent_rows: list[tuple[str, list[str]]] = []
+    tal_h = 46
+    for t in talents[:4]:
+        lines = wrap_text_px(scratch, str(t.get("desc") or "-"), font_body, col_text_w)[:4]
+        talent_rows.append((str(t.get("name", "")), lines))
+        tal_h += 24 + len(lines) * 20 + 8
+    if not talent_rows:
+        tal_h += 28
+
+    ss_skills: list[dict[str, str]] = op.get("spaceship_skills") or []
+    ss_rows: list[tuple[str, list[str]]] = []
+    ss_h = 46
+    for s in ss_skills[:4]:
+        lines = wrap_text_px(scratch, str(s.get("desc") or "-"), font_body, col_text_w)[:3]
+        ss_rows.append((str(s.get("name", "")), lines))
+        ss_h += 22 + len(lines) * 20 + 6
+
+    partners: list[str] = op.get("combo_partners") or []
+    partners_str = "、".join(partners[:8])
+    partner_lines = (
+        wrap_text_px(scratch, f"连携伙伴：{partners_str}", font_body, col_text_w)[:2]
+        if partners
+        else []
+    )
+    partner_h = (36 + len(partner_lines) * 20 + 10) if partner_lines else 0
+
+    bio_text = str(op.get("desc") or "").strip()
+    bio_lines = wrap_text_px(scratch, bio_text or "暂无干员档案描述。", font_body, col_text_w)[:8]
+    bio_h = 46 + len(bio_lines) * 20 + 10
+
+    left_col_h = (
+        tal_h
+        + 12
+        + (ss_h + 12 if ss_rows else 0)
+        + (partner_h + 12 if partner_h else 0)
+        + bio_h
+    )
+
+    potentials: list[dict[str, Any]] = op.get("potentials") or []
+    pot_rows: list[tuple[str, list[str]]] = []
+    pot_h = 46
+    for p in potentials[:5]:
+        lines = wrap_text_px(scratch, str(p.get("desc") or "-"), font_body, col_text_w)[:4]
+        pot_rows.append((f"潜能 {p.get('level', '')} · {p.get('name', '')}", lines))
+        pot_h += 24 + len(lines) * 20 + 8
+    if not pot_rows:
+        pot_h += 28
+
+    hero_h = 340
+    bottom_h = max(left_col_h, pot_h)
+    height = 104 + hero_h + 18 + (34 + skills_total_h + 8 if skill_blocks else 0) + bottom_h + 66
+
+    img, draw = create_canvas(width, height)
+    eng = f" ({op['eng_name']})" if op.get("eng_name") else ""
+    y = draw_header(draw, width, f"干员档案 // {op.get('name', '未知干员')}{eng}")
+
+    # Hero Left (Info + Max Stats) & Hero Right (Portrait Showcase)
+    portrait_w = 350
+    info_w = width - 48 - portrait_w - 16
+    draw_panel(draw, (24, y, 24 + info_w, y + hero_h), accent=r_color)
+
+    elem = str(op.get("element") or "-")
+    prof = str(op.get("profession") or "-")
+    wtype = str(op.get("weapon_type") or "-")
+    draw.text(
+        (44, y + 14),
+        f"{'★' * min(rarity, 6)}   {prof} · {elem} · {wtype}",
+        font=get_font(22),
+        fill=r_color,
+    )
+
+    main_attr = str(op.get("main_attr") or "-")
+    sub_attr = str(op.get("sub_attr") or "-")
+    dept = str(op.get("department") or "终末地工业")
+    cv = str(op.get("cv_name") or "-")
+    banner = str(op.get("banner_name") or "")
+    meta_1 = f"主/副属性: {main_attr} / {sub_attr}   |   阵营: {dept}"
+    meta_2 = f"配音: {cv}" + (f"   |   限定卡池: {banner}" if banner else "")
+    tags_str = " / ".join(op.get("tags") or []) or "通用定位"
+    draw.text((44, y + 52), meta_1[:56], font=get_font(16), fill=TEXT)
+    draw.text((44, y + 78), meta_2[:56], font=get_font(15), fill=MUTED)
+    draw.text((44, y + 104), f"定位标签: {tags_str}"[:54], font=get_font(15), fill=CYAN)
+
+    # 6-cell Lv.90 Max Stats Strip
+    ms = op.get("max_stats") or {}
+    stat_lv = ms.get("level")
+    stat_title = f"满级属性参考 (Lv.{stat_lv})" if stat_lv else "基础属性参考"
+    draw.text((44, y + 142), stat_title, font=get_font(16), fill=YELLOW)
+
+    stat_cells = [
+        ("生命", ms.get("hp") or op.get("base_hp", "-"), GREEN),
+        ("攻击", ms.get("atk") or op.get("base_atk", "-"), ORANGE),
+        ("力量", ms.get("str") or "-", RED),
+        ("敏捷", ms.get("agi") or "-", CYAN),
+        ("智识", ms.get("wisd") or "-", YELLOW),
+        ("意志", ms.get("will") or "-", TEXT),
     ]
-    cw = (width - 80) // 3
-    for idx, (lbl, val, col) in enumerate(stats):
-        x0 = 24 + idx * (cw + 16)
-        draw_panel(draw, (x0, y, x0 + cw, y + 76), accent=col)
-        draw.text((x0 + 18, y + 12), lbl, font=get_font(15), fill=MUTED)
-        draw.text((x0 + 18, y + 36), val, font=get_font(24), fill=col)
-    y += 94
+    cell_gap = 10
+    cell_w = (info_w - 40 - cell_gap * 5) // 6
+    sy = y + 172
+    for idx, (lbl, val, col) in enumerate(stat_cells):
+        cx0 = 44 + idx * (cell_w + cell_gap)
+        draw_panel(draw, (cx0, sy, cx0 + cell_w, sy + 72), fill=PANEL_ALT, accent=col)
+        draw.text((cx0 + 12, sy + 10), lbl, font=get_font(13), fill=MUTED)
+        draw.text((cx0 + 12, sy + 34), str(val), font=get_font(20), fill=col)
 
-    desc_h = 56 + len(desc_lines) * 28
-    draw_panel(draw, (24, y, width - 24, y + desc_h), accent=YELLOW)
-    draw.text((42, y + 12), "干员简述", font=get_font(18), fill=YELLOW)
-    dy = y + 44
-    for line in desc_lines:
-        draw.text((42, dy), line, font=get_font(17), fill=TEXT)
-        dy += 28
+    # Quick highlight footer inside hero
+    draw.text(
+        (44, y + 266),
+        "提示: 技能与天赋数值已按满级词条参数解析替换",
+        font=get_font(14),
+        fill=MUTED,
+    )
 
-    draw_footer(draw, width, height, f"ID: {op.get('id', '')} // 数据源: EndfieldData")
+    # Portrait Showcase Box
+    px0 = 24 + info_w + 16
+    draw_panel(draw, (px0, y, width - 24, y + hero_h), fill=PANEL_ALT, accent=YELLOW)
+    has_portrait = _paste_contained_image(
+        img,
+        portrait_bytes,
+        (px0 + 8, y + 8, width - 32, y + hero_h - 8),
+        align_bottom=True,
+    )
+    if not has_portrait:
+        draw.text((px0 + 95, y + hero_h // 2 - 12), "暂无角色立绘", font=get_font(18), fill=MUTED)
+
+    y += hero_h + 18
+
+    # Combat Skills
+    if skill_blocks:
+        draw.text((28, y), "战斗技能 // COMBAT SKILLS", font=font_sec, fill=YELLOW)
+        y += 30
+        kind_colors = {"普攻": TEXT, "战技": CYAN, "连携技": GREEN, "终结技": ORANGE}
+        for b in skill_blocks:
+            k_col = kind_colors.get(b["kind"], CYAN)
+            bh = b["height"]
+            draw_panel(draw, (24, y, width - 24, y + bh), accent=k_col)
+            draw.text((42, y + 10), f"[{b['kind']}] {b['name']}", font=font_sub, fill=k_col)
+            dy = y + 38
+            for line in b["lines"]:
+                draw.text((42, dy), line, font=font_body, fill=TEXT)
+                dy += 20
+            y += bh + 10
+        y += 8
+
+    # Bottom 2 Columns: Left (Talents, Spaceship, Partners, Bio) | Right (Potentials)
+    lx0 = 24
+    rx0 = 24 + col_w + 16
+
+    # Left: Talents
+    ly = y
+    draw_panel(draw, (lx0, ly, lx0 + col_w, ly + tal_h), accent=GREEN)
+    draw.text((lx0 + 18, ly + 12), "核心天赋 // TALENTS", font=font_sec, fill=GREEN)
+    ty = ly + 42
+    if not talent_rows:
+        draw.text((lx0 + 18, ty), "暂无天赋词条（可同步最新 Wiki）", font=font_body, fill=MUTED)
+    else:
+        for tname, tlines in talent_rows:
+            draw.text((lx0 + 18, ty), f"◆ {tname}", font=font_sub, fill=YELLOW)
+            ty += 24
+            for ln in tlines:
+                draw.text((lx0 + 28, ty), ln, font=font_body, fill=TEXT)
+                ty += 20
+            ty += 8
+    ly += tal_h + 12
+
+    # Left: Spaceship Skills
+    if ss_rows:
+        draw_panel(draw, (lx0, ly, lx0 + col_w, ly + ss_h), accent=CYAN)
+        draw.text((lx0 + 18, ly + 12), "帝江号基建技能", font=font_sec, fill=CYAN)
+        sy2 = ly + 42
+        for sname, slines in ss_rows:
+            draw.text((lx0 + 18, sy2), f"• {sname}", font=font_sub, fill=CYAN)
+            sy2 += 22
+            for ln in slines:
+                draw.text((lx0 + 28, sy2), ln, font=font_body, fill=TEXT)
+                sy2 += 20
+            sy2 += 6
+        ly += ss_h + 12
+
+    # Left: Combo Partners
+    if partner_lines:
+        draw_panel(draw, (lx0, ly, lx0 + col_w, ly + partner_h), accent=ORANGE)
+        draw.text((lx0 + 18, ly + 10), "推荐连携干员", font=font_sub, fill=ORANGE)
+        py2 = ly + 36
+        for ln in partner_lines:
+            draw.text((lx0 + 18, py2), ln, font=font_body, fill=TEXT)
+            py2 += 20
+        ly += partner_h + 12
+
+    # Left: Bio
+    draw_panel(draw, (lx0, ly, lx0 + col_w, ly + bio_h), accent=YELLOW)
+    draw.text((lx0 + 18, ly + 12), "基础档案 // PROFILE", font=font_sec, fill=YELLOW)
+    by2 = ly + 42
+    for ln in bio_lines:
+        draw.text((lx0 + 18, by2), ln, font=font_body, fill=TEXT)
+        by2 += 20
+
+    # Right: Potentials 1..5
+    draw_panel(draw, (rx0, y, rx0 + col_w, y + pot_h), accent=ORANGE)
+    draw.text((rx0 + 18, y + 12), "潜能提升 // POTENTIALS", font=font_sec, fill=ORANGE)
+    py3 = y + 42
+    if not pot_rows:
+        draw.text((rx0 + 18, py3), "暂无潜能详细数据", font=font_body, fill=MUTED)
+    else:
+        for pname, plines in pot_rows:
+            draw.text((rx0 + 18, py3), pname, font=font_sub, fill=ORANGE)
+            py3 += 24
+            for ln in plines:
+                draw.text((rx0 + 28, py3), ln, font=font_body, fill=TEXT)
+                py3 += 20
+            py3 += 8
+
+    source_label = str(op.get("source") or "EndfieldData")
+    draw_footer(draw, width, height, f"ID: {op.get('id', '')} | 数据来源: {source_label}")
     return image_to_png_bytes(img)
 
 
-def render_weapon_card(weapon: dict[str, Any], essence_info: dict[str, Any] | None = None) -> bytes:
-    """Render weapon detail & recommended essence farming zones card."""
-    width = 860
-    desc_lines = wrap_text(str(weapon.get("desc") or "暂无武器描述。"), max_chars=36)[:4]
+def render_weapon_card(
+    weapon: dict[str, Any],
+    essence_info: dict[str, Any] | None = None,
+    icon_bytes: bytes | None = None,
+) -> bytes:
+    """Render weapon detail, passive skills, icon, and essence farming zones card."""
+    width = 920
+    scratch = ImageDraw.Draw(Image.new("RGB", (10, 10)))
+    font_body = get_font(15)
+
+    desc_lines = wrap_text_px(
+        scratch, str(weapon.get("desc") or "暂无武器描述。"), font_body, width - 90
+    )[:4]
+    skills: list[dict[str, str]] = weapon.get("skills") or []
+    skill_rows: list[tuple[str, list[str]]] = []
+    skills_h = 0
+    if skills:
+        skills_h = 48
+        for sk in skills[:4]:
+            slines = wrap_text_px(scratch, str(sk.get("desc") or "-"), font_body, width - 104)[:3]
+            skill_rows.append((str(sk.get("name", "")), slines))
+            skills_h += 24 + len(slines) * 20 + 6
+
     zones = (essence_info or {}).get("zones") or []
-    height = 380 + len(desc_lines) * 26 + max(1, len(zones)) * 54
+    hero_h = 136
+    desc_h = 48 + len(desc_lines) * 22
+    zone_h = 52 + max(1, len(zones)) * 52
+    height = (
+        104
+        + hero_h
+        + 14
+        + desc_h
+        + 14
+        + (skills_h + 14 if skill_rows else 0)
+        + zone_h
+        + 60
+    )
+
     img, draw = create_canvas(width, height)
     rarity = int(weapon.get("rarity", 5) or 5)
     r_color = RARITY_COLORS.get(rarity, CYAN)
     y = draw_header(draw, width, f"武器档案 // {weapon.get('name', '未知武器')}")
 
-    draw_panel(draw, (24, y, width - 24, y + 86), accent=r_color)
-    draw.text((44, y + 14), f"{'★' * min(rarity, 6)}  {weapon.get('weapon_type', '-')}  |  最大等级 Lv.{weapon.get('max_lv', 90)}", font=get_font(21), fill=r_color)
-    tag_names = " + ".join(t["name"] for t in ((essence_info or {}).get("tags") or [])) or "暂无基质词条数据"
-    draw.text((44, y + 48), f"适配基质词条：{tag_names}", font=get_font(17), fill=YELLOW)
-    y += 102
+    icon_box_w = 136 if icon_bytes else 0
+    info_right = width - 24 - (icon_box_w + 12 if icon_bytes else 0)
+    draw_panel(draw, (24, y, info_right, y + hero_h), accent=r_color)
+    draw.text(
+        (44, y + 16),
+        f"{'★' * min(rarity, 6)}  {weapon.get('weapon_type', '-')}  |  最大等级 Lv.{weapon.get('max_lv', 90)}",
+        font=get_font(21),
+        fill=r_color,
+    )
+    tag_names = (
+        " + ".join(t["name"] for t in ((essence_info or {}).get("tags") or []))
+        or "暂无基质词条数据"
+    )
+    draw.text((44, y + 54), f"适配基质词条：{tag_names}", font=get_font(17), fill=YELLOW)
+    draw.text((44, y + 88), f"武器编号：{weapon.get('id', '-')}", font=get_font(15), fill=MUTED)
 
-    desc_h = 50 + len(desc_lines) * 26
+    if icon_bytes:
+        ix0 = info_right + 12
+        draw_panel(draw, (ix0, y, width - 24, y + hero_h), fill=PANEL_ALT, accent=YELLOW)
+        _paste_contained_image(img, icon_bytes, (ix0 + 10, y + 10, width - 34, y + hero_h - 10))
+    y += hero_h + 14
+
     draw_panel(draw, (24, y, width - 24, y + desc_h), accent=CYAN)
     draw.text((42, y + 10), "武器说明", font=get_font(17), fill=CYAN)
     dy = y + 38
     for line in desc_lines:
-        draw.text((42, dy), line, font=get_font(16), fill=TEXT)
-        dy += 26
-    y += desc_h + 16
+        draw.text((42, dy), line, font=font_body, fill=TEXT)
+        dy += 22
+    y += desc_h + 14
 
-    zone_h = 52 + max(1, len(zones)) * 52
+    if skill_rows:
+        draw_panel(draw, (24, y, width - 24, y + skills_h), accent=YELLOW)
+        draw.text((42, y + 12), "武器词条与技能效果（满级参考）", font=get_font(18), fill=YELLOW)
+        sy = y + 42
+        for sname, slines in skill_rows:
+            draw.text((42, sy), f"◆ {sname}", font=get_font(16), fill=ORANGE)
+            sy += 24
+            for ln in slines:
+                draw.text((54, sy), ln, font=font_body, fill=TEXT)
+                sy += 20
+            sy += 6
+        y += skills_h + 14
+
     draw_panel(draw, (24, y, width - 24, y + zone_h), accent=GREEN)
     draw.text((42, y + 12), "推荐基质刷取点（含同副产物武器）", font=get_font(18), fill=GREEN)
     zy = y + 44
@@ -526,10 +816,16 @@ def render_weapon_card(weapon: dict[str, Any], essence_info: dict[str, Any] | No
         for z in zones[:5]:
             co = "、".join(z.get("co_weapons") or []) or "无其他同区武器"
             draw.text((42, zy), f"• {z['zone_name']}", font=get_font(17), fill=YELLOW)
-            draw.text((42, zy + 22), f"  可顺带刷取: {co[:42]}", font=get_font(14), fill=MUTED)
+            draw.text((42, zy + 22), f"  可顺带刷取: {co[:48]}", font=get_font(14), fill=MUTED)
             zy += 50
 
-    draw_footer(draw, width, height, f"ID: {weapon.get('id', '')} // 发送 /基质查询 {weapon.get('name', '')} 查看详情")
+    source_label = str(weapon.get("source") or "EndfieldData")
+    draw_footer(
+        draw,
+        width,
+        height,
+        f"数据来源: {source_label} & EndfieldData | 发送 /基质查询 {weapon.get('name', '')} 查详情",
+    )
     return image_to_png_bytes(img)
 
 

@@ -119,28 +119,55 @@ def test_all_card_renderers_produce_valid_png() -> None:
 
 
 def test_extended_card_renderers_produce_valid_png() -> None:
+    portrait_buf = io.BytesIO()
+    Image.new("RGBA", (240, 320), (56, 189, 248, 200)).save(portrait_buf, format="PNG")
+    sample_rgba = portrait_buf.getvalue()
+
     _assert_valid_png(
         render_operator_wiki_card(
             {
-                "id": "chr_0005",
-                "name": "莱万汀",
-                "eng_name": "Laevatain",
+                "id": "chr_0036_jsspsi",
+                "name": "祀",
+                "eng_name": "Si",
                 "rarity": 6,
-                "profession": "突击",
-                "weapon_type": "单手剑",
-                "department": "终末地工业",
-                "base_hp": 490,
-                "base_atk": 38,
-                "base_def": 9,
-                "tags": ["灼热", "爆发"],
-                "desc": "高爆发灼热主力干员。",
-            }
+                "profession": "辅助",
+                "element": "寒冷",
+                "weapon_type": "双手剑",
+                "main_attr": "智识",
+                "sub_attr": "力量",
+                "department": "宏山科学院",
+                "cv_name": "测试CV",
+                "banner_name": "万物更新",
+                "tags": ["寒冷附着", "控制"],
+                "max_stats": {"level": 99, "hp": 6000, "atk": 337, "str": 127, "agi": 109, "wisd": 195, "will": 109},
+                "skills": [
+                    {"kind": "普攻", "name": "乘兴起笔", "desc": "至多5段寒冷伤害普通攻击。"},
+                    {"kind": "战技", "name": "河山共影", "desc": "施加笔意和定身效果。"},
+                ],
+                "talents": [{"name": "丹青不渝", "desc": "获得攻击速度+30%，持续5秒。"}],
+                "potentials": [{"level": 1, "name": "春秋作墨", "desc": "全队获得额外增益。"}],
+                "spaceship_skills": [{"name": "点器为伥·γ", "desc": "线索收集效率提升30%"}],
+                "combo_partners": ["莱万汀", "管理员"],
+                "desc": "【代号】祀\n与宏山科学院长期保有联系的巨兽代理人。",
+                "source": "终末地华法琳Wiki (warfarin.wiki)",
+            },
+            portrait_bytes=sample_rgba,
         )
     )
     _assert_valid_png(
         render_weapon_card(
-            {"id": "wpn_1", "name": "宏愿", "rarity": 6, "weapon_type": "单手剑", "max_lv": 90, "desc": "强力单手剑"},
+            {
+                "id": "wpn_1",
+                "name": "宏愿",
+                "rarity": 6,
+                "weapon_type": "单手剑",
+                "max_lv": 90,
+                "desc": "强力单手剑",
+                "skills": [{"name": "力量提升·大", "desc": "力量+120"}],
+                "source": "终末地华法琳Wiki (warfarin.wiki)",
+            },
             {"tags": [{"name": "力量提升"}], "zones": [{"zone_name": "枢纽区", "co_weapons": ["赤缨"]}]},
+            icon_bytes=sample_rgba,
         )
     )
     _assert_valid_png(

@@ -14,7 +14,7 @@
 2. **终末地工业风 Pillow 轻量渲染**
    - 暗色终端协议 UI 卡片，ARM64 镜像体积小、内存占用低（无需浏览器内核）。
 3. **全方位终末地生态集成**
-   - **游戏百科（EndfieldData）**：干员、武器、装备套装、物品、武器基质刷取点及同区副产物查询；支持 `/数据更新` 从 [rmxlinux/EndfieldData](https://github.com/rmxlinux/EndfieldData) 在线同步并编译轻量索引；
+   - **游戏百科（Warfarin Wiki + EndfieldData）**：干员立绘、满级属性、战斗技能、天赋、潜能 1~5、基建技能、武器词条、装备套装、物品及武器基质刷取点；自动对接 [终末地华法琳Wiki](https://warfarin.wiki/cn) 与 [rmxlinux/EndfieldData](https://github.com/rmxlinux/EndfieldData)（卡片底部标明数据来源）；
    - **电路拼图解析（EFSIM）**：根据游戏内左上角拼图 ID（如 `V40001-1`）生成彩色摆法方案图；支持 `/数据更新` 从 [HetmesAskalana/efsim](https://github.com/HetmesAskalana/efsim) 同步全部预设；
    - **森空岛终端全套**：扫码/Token 绑定、每日定时自动签到、理智查询、干员练度面板、帝江号建设、地区建设、影拓丰碑、危机合约；
    - **寻访分析与模拟**：个人寻访同步与分析、全服匿名寻访统计、本群欧非榜、真实 80 小保底 / 120 大保底寻访模拟器；

@@ -2,8 +2,10 @@
 
 from __future__ import annotations
 
+import logging
+
 from si_bot.framework import BotRouter, CommandContext
-from si_bot.integrations import EndfieldDataStore, ProductionPlanner
+from si_bot.integrations import EndfieldDataStore, ProductionPlanner, WarfarinWikiClient
 from si_bot.render import (
     render_equip_card,
     render_essence_card,
@@ -11,6 +13,8 @@ from si_bot.render import (
     render_operator_wiki_card,
     render_weapon_card,
 )
+
+logger = logging.getLogger(__name__)
 
 
 def register_wiki_plugin(router: BotRouter) -> None:
@@ -20,40 +24,69 @@ def register_wiki_plugin(router: BotRouter) -> None:
         "op_wiki",
         aliases=("干员查询", "干员", "op"),
         usage="/干员查询 <干员名>",
-        summary="查询终末地干员基础属性、职业与定位",
+        summary="查询干员立绘、满级属性、技能、天赋与潜能详情",
         category="游戏百科",
     )
     async def cmd_operator(ctx: CommandContext) -> None:
         store: EndfieldDataStore = ctx.services["gamedata"]
+        warfarin: WarfarinWikiClient | None = ctx.services.get("warfarin")  # type: ignore[assignment]
         if not ctx.raw_args:
             samples = "、".join(store.list_sample_names("operators"))
             await ctx.reply_text(f"用法：/干员查询 <干员名>\n示例：{samples}")
             return
-        op = store.find_operator(ctx.raw_args)
+
+        op = None
+        portrait_bytes = None
+        if warfarin is not None:
+            try:
+                res = await warfarin.fetch_operator_detail(ctx.raw_args)
+                if res is not None:
+                    op, portrait_bytes = res
+            except Exception as exc:
+                logger.warning("Warfarin Wiki operator fetch failed (%s): %s", ctx.raw_args, exc)
+
+        if op is None:
+            op = store.find_operator(ctx.raw_args)
         if not op:
             await ctx.reply_text(f"未找到干员：{ctx.raw_args}（可尝试 /数据更新 同步最新词条）")
             return
-        await ctx.reply_image(render_operator_wiki_card(op))
+        await ctx.reply_image(render_operator_wiki_card(op, portrait_bytes=portrait_bytes))
 
     @router.command(
         "weapon_wiki",
         aliases=("武器查询", "武器", "weapon"),
         usage="/武器查询 <武器名>",
-        summary="查询武器星级详情与适配基质刷取点",
+        summary="查询武器详情、词条技能、图标与基质刷取点",
         category="游戏百科",
     )
     async def cmd_weapon(ctx: CommandContext) -> None:
         store: EndfieldDataStore = ctx.services["gamedata"]
+        warfarin: WarfarinWikiClient | None = ctx.services.get("warfarin")  # type: ignore[assignment]
         if not ctx.raw_args:
             samples = "、".join(store.list_sample_names("weapons"))
             await ctx.reply_text(f"用法：/武器查询 <武器名>\n示例：{samples}")
             return
-        wpn = store.find_weapon(ctx.raw_args)
+
+        wpn = None
+        icon_bytes = None
+        if warfarin is not None:
+            try:
+                res = await warfarin.fetch_weapon_detail(ctx.raw_args)
+                if res is not None:
+                    wpn, icon_bytes = res
+            except Exception as exc:
+                logger.warning("Warfarin Wiki weapon fetch failed (%s): %s", ctx.raw_args, exc)
+
+        if wpn is None:
+            wpn = store.find_weapon(ctx.raw_args)
         if not wpn:
             await ctx.reply_text(f"未找到武器：{ctx.raw_args}（可尝试 /数据更新 同步最新词条）")
             return
+
         essence = store.find_weapon_essence_spots(str(wpn.get("name", ctx.raw_args)))
-        await ctx.reply_image(render_weapon_card(wpn, essence))
+        if essence is None and wpn.get("gem_tag_key"):
+            essence = store.find_weapon_essence_spots(str(wpn["gem_tag_key"]).replace("+", " "))
+        await ctx.reply_image(render_weapon_card(wpn, essence, icon_bytes=icon_bytes))
 
     @router.command(
         "equip_wiki",

@@ -22,6 +22,7 @@ from si_bot.integrations import (
     ProductionPlanner,
     PuzzleStore,
     SklandClient,
+    WarfarinWikiClient,
 )
 from si_bot.plugins import register_all_plugins
 from si_bot.qq import QQGatewayClient, QQRestClient, QQTokenManager, sync_menu_and_panels
@@ -88,6 +89,12 @@ async def build_app(settings: Settings | None = None) -> BotApplication:
         announcement_url=cfg.announcement_api_url,
         tz_name=cfg.tz,
     )
+    warfarin = WarfarinWikiClient(
+        session=session,
+        cache_dir=cfg.cache_dir,
+        proxy_url=proxy_url,
+        direct_domains=direct_domains,
+    )
     services = {
         "http_session": session,
         "skland": SklandClient(session),
@@ -98,6 +105,7 @@ async def build_app(settings: Settings | None = None) -> BotApplication:
         ),
         "planner": planner,
         "gamedata": gamedata,
+        "warfarin": warfarin,
         "puzzle": puzzle,
         "news": news,
         "ocr": OcrClient(session, cfg.ocr_api_url),

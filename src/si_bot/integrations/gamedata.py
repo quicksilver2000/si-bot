@@ -15,16 +15,12 @@ from si_bot.config import proxy_for_url
 logger = logging.getLogger(__name__)
 
 _PROFESSION_MAP = {
-    0: "未知",
-    1: "先锋",
-    2: "近卫",
-    3: "重装",
-    4: "狙击",
+    0: "近卫",
+    2: "重装",
+    4: "辅助",
     5: "术师",
-    6: "医疗",
-    7: "辅助",
-    8: "特种",
-    9: "突击",
+    7: "先锋",
+    8: "突击",
 }
 
 _WEAPON_TYPE_MAP = {
