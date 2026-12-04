@@ -105,7 +105,7 @@ docker compose up -d
 docker compose logs -f si-bot
 ```
 
-> 镜像已将默认配方与基础游戏/拼图数据内置在 `/app/defaults`，`/app/data` 默认使用 Docker 命名卷 `si-bot-data` 持久化 SQLite 数据库与 `/数据更新` 缓存，开箱即用。
+> 镜像已将默认配方与基础游戏/拼图数据内置在 `/app/defaults`，`./data:/app/data` 会把 SQLite 数据库与 `/数据更新` 缓存直接持久化到 Compose 同级 `data/` 目录，可在 NAS 文件管理中随时查看和备份。
 
 启动后在 QQ 群里 `@机器人 /数据更新`，即可在线同步最新 `EndfieldData` 游戏数据与 `EFSIM` 拼图库。
 

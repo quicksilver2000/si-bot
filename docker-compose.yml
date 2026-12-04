@@ -2,6 +2,7 @@ services:
   si-bot:
     image: ghcr.io/quicksilver2000/si-bot:latest
     container_name: si-bot
+    user: "0:0"
     restart: unless-stopped
     environment:
       # === 必填：QQ 开放平台机器人凭证（https://q.qq.com -> 开发设置） ===
@@ -38,9 +39,8 @@ services:
       OVERSEAS_PROXY: ""
       DIRECT_DOMAINS: "" # 可选：额外强制直连的域名后缀，逗号分隔
     volumes:
-      # 默认使用 Docker 命名卷（自动继承权限，无需手动建目录）
-      # 如果想挂载到 NAS 宿主机目录，可改为例如: - /volume1/docker/si-bot/data:/app/data
-      - si-bot-data:/app/data
+      # 持久化数据库与 /数据更新 缓存到同级 ./data 目录（方便在 NAS 文件管理中直接查看与备份）
+      - ./data:/app/data
     logging:
       driver: json-file
       options:
@@ -63,6 +63,3 @@ services:
       sh -c "bunx --yes github:3aKHP/Endfield-MCP --transport http --port 3000"
     ports:
       - "127.0.0.1:3000:3000"
-
-volumes:
-  si-bot-data:
