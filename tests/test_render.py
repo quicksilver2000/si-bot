@@ -3,9 +3,12 @@
 from __future__ import annotations
 
 import io
+from pathlib import Path
 
 from PIL import Image
 
+from si_bot.__main__ import build_app
+from si_bot.config import Settings
 from si_bot.framework.router import CommandMeta
 from si_bot.render import (
     render_announcement_card,
@@ -200,3 +203,15 @@ def test_extended_card_renderers_produce_valid_png() -> None:
     _assert_valid_png(
         render_group_admin_card("GROUP_1", {"subscribe_news": True, "admin_openids": ["U1"], "disabled_categories": ["跑商拼车"]}, ["游戏百科", "跑商拼车"])
     )
+
+
+async def test_full_app_help_card_renders_cleanly(tmp_path: Path) -> None:
+    app = await build_app(Settings(DB_PATH=tmp_path / "help.db"))
+    try:
+        png = render_help_card(app.router.get_help_sections())
+        _assert_valid_png(png)
+        with Image.open(io.BytesIO(png)) as img:
+            assert img.size[0] == 1360
+            assert img.size[1] >= 800
+    finally:
+        await app.close()

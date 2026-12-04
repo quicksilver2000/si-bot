@@ -52,7 +52,7 @@ def register_core_plugin(router: BotRouter) -> None:
         "help",
         aliases=("帮助", "菜单", "指令"),
         usage="/帮助",
-        summary="查看终末地协议终端所有可用指令",
+        summary="查看源源庄菜单所有可用指令",
         category="系统核心",
     )
     async def cmd_help(ctx: CommandContext) -> None:

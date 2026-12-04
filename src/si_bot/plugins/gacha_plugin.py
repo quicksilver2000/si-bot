@@ -109,7 +109,7 @@ def register_gacha_plugin(router: BotRouter) -> None:
         "global_gacha",
         aliases=("全服寻访分析", "全服抽卡", "global_gacha"),
         usage="/全服寻访分析",
-        summary="查看本协议终端全服匿名汇总寻访统计",
+        summary="查看源源庄全服匿名汇总寻访统计",
         category="寻访分析",
     )
     async def cmd_global_gacha(ctx: CommandContext) -> None:

@@ -37,6 +37,6 @@ def register_ai_wiki_plugin(router: BotRouter) -> None:
         if ai_svc.enabled and ctx.raw_args:
             await _answer_question(ctx, ctx.raw_args)
         else:
-            await ctx.reply_text("未识别的指令。发送 /帮助 查看终末地协议终端所有功能。")
+            await ctx.reply_text("未识别的指令。发送 /帮助 查看源源庄菜单所有功能。")
 
     router.set_fallback(fallback_handler)

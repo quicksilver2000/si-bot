@@ -27,6 +27,7 @@ from .theme import (
     get_font,
     image_to_png_bytes,
     wrap_text,
+    wrap_text_px,
 )
 
 if TYPE_CHECKING:
@@ -44,41 +45,98 @@ def _hex_to_rgb(color_hex: str, default: tuple[int, int, int] = CYAN) -> tuple[i
 
 
 def render_help_card(sections: dict[str, list[CommandMeta]]) -> bytes:
-    """Render all bot commands in a crisp 2-column layout."""
-    width = 1120
-    cats = list(sections.items())
-    col_heights = [0, 0]
-    col_items: list[list[tuple[str, list[CommandMeta]]]] = [[], []]
-    for cat, cmds in cats:
-        target_col = 0 if col_heights[0] <= col_heights[1] else 1
-        box_h = 46 + len(cmds) * 30 + 12
-        col_items[target_col].append((cat, cmds))
-        col_heights[target_col] += box_h + 14
-
-    height = max(560, 150 + max(col_heights))
-    img, draw = create_canvas(width, height)
-    y_start = draw_header(draw, width, "终末地协议终端 // 指令总览")
-
+    """Render all bot commands in a crisp 2-column layout with pixel-accurate wrapping."""
+    width = 1360
     col_w = (width - 64) // 2
     font_cat = get_font(19)
     font_cmd = get_font(16)
-    font_desc = get_font(14)
+    font_desc = get_font(15)
+
+    desc_x_offset = 286
+    usage_max_w = 256
+    desc_max_w = col_w - desc_x_offset - 18
+    stacked_desc_max_w = col_w - 54
+    line_h = 22
+
+    # Pre-measure every category & row using a scratch draw context
+    scratch_img = Image.new("RGB", (10, 10))
+    from PIL import ImageDraw
+
+    scratch_draw = ImageDraw.Draw(scratch_img)
+
+    measured_cats: list[tuple[str, list[dict[str, Any]], int]] = []
+    for cat, cmds in sections.items():
+        rows: list[dict[str, Any]] = []
+        content_h = 0
+        for meta in cmds:
+            usage_w = scratch_draw.textlength(meta.usage, font=font_cmd)
+            if usage_w <= usage_max_w:
+                desc_lines = wrap_text_px(scratch_draw, meta.summary, font_desc, desc_max_w)
+                row_h = max(30, len(desc_lines) * line_h + 8)
+                rows.append(
+                    {
+                        "stacked": False,
+                        "usage": meta.usage,
+                        "desc_lines": desc_lines,
+                        "height": row_h,
+                    }
+                )
+            else:
+                desc_lines = wrap_text_px(
+                    scratch_draw, meta.summary, font_desc, stacked_desc_max_w
+                )
+                row_h = 24 + len(desc_lines) * line_h + 10
+                rows.append(
+                    {
+                        "stacked": True,
+                        "usage": meta.usage,
+                        "desc_lines": desc_lines,
+                        "height": row_h,
+                    }
+                )
+            content_h += row_h
+        box_h = 46 + content_h + 12
+        measured_cats.append((cat, rows, box_h))
+
+    col_heights = [0, 0]
+    col_items: list[list[tuple[str, list[dict[str, Any]], int]]] = [[], []]
+    for cat, rows, box_h in measured_cats:
+        target_col = 0 if col_heights[0] <= col_heights[1] else 1
+        col_items[target_col].append((cat, rows, box_h))
+        col_heights[target_col] += box_h + 14
+
+    height = max(560, 150 + max(col_heights, default=0))
+    img, draw = create_canvas(width, height)
+    y_start = draw_header(draw, width, "源源庄菜单 // 指令总览")
 
     for col_idx in range(2):
         x0 = 24 + col_idx * (col_w + 16)
         y = y_start
-        for category, cmds in col_items[col_idx]:
-            box_h = 46 + len(cmds) * 30 + 12
+        for category, rows, box_h in col_items[col_idx]:
             draw_panel(draw, (x0, y, x0 + col_w, y + box_h), accent=YELLOW)
             draw.text((x0 + 16, y + 10), f"[ {category} ]", font=font_cat, fill=YELLOW)
             cy = y + 42
-            for meta in cmds:
-                draw.text((x0 + 18, cy), meta.usage[:22], font=font_cmd, fill=CYAN)
-                draw.text((x0 + 210, cy + 1), meta.summary[:22], font=font_desc, fill=TEXT)
-                cy += 30
+            for row in rows:
+                draw.text((x0 + 18, cy), row["usage"], font=font_cmd, fill=CYAN)
+                if row["stacked"]:
+                    dy = cy + 24
+                    for line in row["desc_lines"]:
+                        draw.text((x0 + 36, dy), line, font=font_desc, fill=TEXT)
+                        dy += line_h
+                else:
+                    dy = cy + 1
+                    for line in row["desc_lines"]:
+                        draw.text((x0 + desc_x_offset, dy), line, font=font_desc, fill=TEXT)
+                        dy += line_h
+                cy += row["height"]
             y += box_h + 14
 
-    draw_footer(draw, width, height, "提示: 群聊请 @机器人 后发送指令 | 发送 /数据更新 同步最新游戏与拼图库")
+    draw_footer(
+        draw,
+        width,
+        height,
+        "提示: 群聊请 @机器人 后发送指令 | 发送 /数据更新 同步最新游戏与拼图库（超管）",
+    )
     return image_to_png_bytes(img)
 
 
@@ -823,7 +881,7 @@ def render_global_gacha_card(stats: dict[str, Any]) -> bytes:
     top_six: list[dict[str, Any]] = stats.get("top_six") or []
     height = max(400, 290 + max(1, len(top_six)) * 34)
     img, draw = create_canvas(width, height)
-    y = draw_header(draw, width, "协议终端全服寻访分析 // GLOBAL STATS")
+    y = draw_header(draw, width, "源源庄全服寻访分析 // GLOBAL STATS")
 
     metrics = [
         ("统计玩家数", f"{stats.get('users', 0)} 人", CYAN),

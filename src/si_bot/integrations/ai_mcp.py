@@ -67,7 +67,7 @@ class AiWikiService:
     """Answers Endfield questions using an LLM + Endfield-MCP + local recipe tools."""
 
     SYSTEM_PROMPT = (
-        "你是《明日方舟：终末地》的 QQ 群协议终端助手 SI-Bot。"
+        "你是《明日方舟：终末地》的 QQ 群助手「源源庄掌柜」SI-Bot。"
         "请用简洁、准确的中文回答管理员关于终末地角色、剧情、基建产线、配队与游戏机制的问题。"
         "不要在回复中输出 raw http/https 链接，以防触发 QQ 群消息风控。"
     )

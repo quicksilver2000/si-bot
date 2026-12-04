@@ -82,7 +82,7 @@ def build_default_panel_items(scope: str) -> list[dict[str, Any]]:
         {"type": "command", "name": "/影拓丰碑", "desc": "查询绑定角色的影拓丰碑记录", "only_admin": False},
         {"type": "command", "name": "/危机合约", "desc": "查询危机合约分数与挑战记录", "only_admin": False},
         {"type": "command", "name": "/寻访分析", "desc": "查询并分析游戏内寻访数据", "only_admin": False},
-        {"type": "command", "name": "/全服寻访分析", "desc": "查询协议终端的全服寻访数据", "only_admin": False},
+        {"type": "command", "name": "/全服寻访分析", "desc": "查询源源庄全服寻访统计数据", "only_admin": False},
         {"type": "command", "name": "/寻访模拟", "desc": "以相同概率模拟游戏内寻访", "only_admin": False},
         {"type": "command", "name": "/公告查询", "desc": "查询终末地官方公告", "only_admin": False},
         {"type": "command", "name": "/日历查询", "desc": "查询游戏活动安排时间", "only_admin": False},

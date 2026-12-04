@@ -73,7 +73,7 @@ def draw_header(
     draw: ImageDraw.ImageDraw,
     width: int,
     title: str,
-    subtitle: str = "ENDFIELD PROTOCOL TERMINAL // SI-BOT",
+    subtitle: str = "YUANYUANZHUANG // SI-BOT",
 ) -> int:
     """Draw industrial header bar and return next y coordinate."""
     draw.rectangle([(0, 0), (width, 86)], fill=PANEL)
@@ -97,7 +97,7 @@ def draw_footer(draw: ImageDraw.ImageDraw, width: int, height: int, note: str = 
     """Draw bottom status strip."""
     y = height - 38
     draw.line([(24, y), (width - 24, y)], fill=BORDER, width=1)
-    footer_text = note or "ENDFIELD INDUSTRIES // PROTOCOL LINK ACTIVE"
+    footer_text = note or "YUANYUANZHUANG // SI-BOT ONLINE"
     draw.text((24, y + 10), footer_text, font=get_font(14), fill=MUTED)
 
 
@@ -148,6 +148,27 @@ def wrap_text(text: str, max_chars: int = 38) -> list[str]:
             else:
                 current += ch
                 weight += ch_w
+        lines.append(current)
+    return lines
+
+
+def wrap_text_px(
+    draw: ImageDraw.ImageDraw,
+    text: str,
+    font: ImageFont.FreeTypeFont | ImageFont.ImageFont,
+    max_width: int,
+) -> list[str]:
+    """Wrap text by measured pixel width so lines never overflow or overlap."""
+    lines: list[str] = []
+    for paragraph in text.splitlines() or [""]:
+        current = ""
+        for ch in paragraph:
+            candidate = current + ch
+            if current and draw.textlength(candidate, font=font) > max_width:
+                lines.append(current)
+                current = ch
+            else:
+                current = candidate
         lines.append(current)
     return lines
 
