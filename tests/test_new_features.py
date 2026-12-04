@@ -9,7 +9,7 @@ from unittest.mock import AsyncMock
 import aiohttp
 from aiohttp import test_utils, web
 
-from si_bot.config import Settings
+from si_bot.config import Settings, proxy_for_url
 from si_bot.db import Database
 from si_bot.framework import BotRouter, CommandContext
 from si_bot.integrations.gacha import simulate_pulls
@@ -211,3 +211,34 @@ async def test_whoami_command_returns_openids(tmp_path: Path) -> None:
         assert "GRP_OPEN_XYZ" in reply
     finally:
         await db.close()
+
+
+def test_overseas_proxy_routing_keeps_qq_skland_cn_and_lan_direct() -> None:
+    proxy = "http://192.168.1.2:7890"
+    # Overseas targets must use proxy
+    assert proxy_for_url("https://api.github.com/repos/rmxlinux/EndfieldData", proxy) == proxy
+    assert proxy_for_url("https://raw.githubusercontent.com/foo/bar", proxy) == proxy
+    assert proxy_for_url("https://api.openai.com/v1/chat/completions", proxy) == proxy
+    assert proxy_for_url("https://ef-webview.gryphline.com/api/record/char", proxy) == proxy
+
+    # QQ, Skland, Hypergryph CN, CN LLMs, and LAN/Docker hosts must always bypass proxy
+    assert proxy_for_url("https://bots.qq.com/app/getAppAccessToken", proxy) is None
+    assert proxy_for_url("https://api.sgroup.qq.com/gateway", proxy) is None
+    assert proxy_for_url("https://zonai.skland.com/api/v1/game/endfield/attendance", proxy) is None
+    assert proxy_for_url("https://as.hypergryph.com/general/v1/gen_scan/login", proxy) is None
+    assert proxy_for_url("https://ef-webview.hypergryph.com/api/record/char", proxy) is None
+    assert proxy_for_url("https://api.deepseek.com/v1/chat/completions", proxy) is None
+    assert proxy_for_url("http://endfield-mcp:3000/mcp", proxy) is None
+    assert proxy_for_url("http://192.168.1.10:8080/ocr", proxy) is None
+    assert proxy_for_url("http://127.0.0.1:8000/test", proxy) is None
+
+    # Custom extra direct domains also bypass
+    assert (
+        proxy_for_url(
+            "https://llm.custom-domain.io/v1/chat/completions",
+            proxy,
+            extra_direct=("custom-domain.io",),
+        )
+        is None
+    )
+    assert proxy_for_url("https://api.github.com/repos/x", "") is None

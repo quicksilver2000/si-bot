@@ -2,8 +2,11 @@
 
 from __future__ import annotations
 
+import ipaddress
+from collections.abc import Iterable
 from datetime import UTC, timedelta, timezone, tzinfo
 from pathlib import Path
+from urllib.parse import urlparse
 from zoneinfo import ZoneInfo
 
 from pydantic import Field
@@ -55,6 +58,9 @@ class Settings(BaseSettings):
     llm_model: str = Field(default="gpt-4o-mini", alias="LLM_MODEL")
     endfield_mcp_url: str = Field(default="", alias="ENDFIELD_MCP_URL")
     ocr_api_url: str = Field(default="", alias="OCR_API_URL")
+    overseas_proxy: str = Field(default="", alias="OVERSEAS_PROXY")
+    https_proxy: str = Field(default="", alias="HTTPS_PROXY")
+    direct_domains: str = Field(default="", alias="DIRECT_DOMAINS")
 
     @property
     def qq_api_base(self) -> str:
@@ -73,6 +79,67 @@ class Settings(BaseSettings):
     def admin_openid_set(self) -> set[str]:
         """Return configured global bot admin openids."""
         return {x.strip() for x in self.bot_admin_openids.split(",") if x.strip()}
+
+    @property
+    def effective_overseas_proxy(self) -> str:
+        """Return configured overseas HTTP/SOCKS proxy URL."""
+        return (self.overseas_proxy or self.https_proxy).strip()
+
+    @property
+    def direct_domain_list(self) -> tuple[str, ...]:
+        """Return extra domain suffixes that must always bypass overseas proxy."""
+        return tuple(
+            x.strip().lstrip(".").lower()
+            for x in self.direct_domains.split(",")
+            if x.strip()
+        )
+
+
+_BUILTIN_DIRECT_SUFFIXES: tuple[str, ...] = (
+    "qq.com",
+    "skland.com",
+    "hypergryph.com",
+    "cn",
+    "deepseek.com",
+    "aliyuncs.com",
+    "volces.com",
+    "moonshot.cn",
+    "bigmodel.cn",
+    "siliconflow.cn",
+    "baidubce.com",
+    "tencentcloudapi.com",
+)
+
+
+def proxy_for_url(
+    url: str,
+    proxy_url: str,
+    extra_direct: Iterable[str] = (),
+) -> str | None:
+    """Return `proxy_url` only for overseas hosts; keep QQ, Skland, CN, and LAN direct."""
+    clean_proxy = proxy_url.strip()
+    if not clean_proxy:
+        return None
+
+    host = (urlparse(url).hostname or "").strip().lower().rstrip(".")
+    if not host or "." not in host:
+        return None
+
+    try:
+        ip = ipaddress.ip_address(host)
+        if ip.is_private or ip.is_loopback or ip.is_link_local or ip.is_reserved:
+            return None
+    except ValueError:
+        pass
+
+    suffixes = _BUILTIN_DIRECT_SUFFIXES + tuple(
+        s.strip().lstrip(".").lower() for s in extra_direct if s.strip()
+    )
+    for suffix in suffixes:
+        if host == suffix or host.endswith(f".{suffix}"):
+            return None
+
+    return clean_proxy
 
 
 def resolve_tz(tz_name: str) -> tzinfo:

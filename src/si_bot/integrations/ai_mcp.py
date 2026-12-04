@@ -8,6 +8,7 @@ from typing import Any
 
 import aiohttp
 
+from si_bot.config import proxy_for_url
 from si_bot.integrations.production import ProductionPlanner
 
 logger = logging.getLogger(__name__)
@@ -80,12 +81,16 @@ class AiWikiService:
         llm_api_key: str,
         llm_model: str,
         mcp_url: str = "",
+        proxy_url: str = "",
+        direct_domains: tuple[str, ...] = (),
     ) -> None:
         self._session = session
         self._planner = planner
         self._llm_base_url = llm_base_url.rstrip("/")
         self._llm_api_key = llm_api_key.strip()
         self._llm_model = llm_model.strip() or "gpt-4o-mini"
+        self._proxy_url = proxy_url
+        self._direct_domains = direct_domains
         self.mcp = McpHttpClient(session, mcp_url)
 
     @property
@@ -179,6 +184,7 @@ class AiWikiService:
                 endpoint,
                 json=body,
                 headers=headers,
+                proxy=proxy_for_url(endpoint, self._proxy_url, self._direct_domains),
                 timeout=aiohttp.ClientTimeout(total=45),
             ) as resp:
                 data = await resp.json(content_type=None)

@@ -30,6 +30,12 @@ services:
 
       # === 可选：跑商截图 OCR 识别接口 ===
       OCR_API_URL: ""
+
+      # === 可选：大陆外访问网络代理（仅用于 GitHub 数据同步 / 海外 LLM / 国际服抽卡） ===
+      # QQ 官方接口、森空岛、鹰角国服、国内大模型及局域网/Docker内网服务强制直连，不走此代理，不影响 QQ IP 白名单
+      # 示例: "http://192.168.1.2:7890" 或 "http://host.docker.internal:7890"
+      OVERSEAS_PROXY: ""
+      DIRECT_DOMAINS: "" # 可选：额外强制直连的域名后缀，逗号分隔
     volumes:
       # 默认使用 Docker 命名卷（自动继承权限，无需手动建目录）
       # 如果想挂载到 NAS 宿主机目录，可改为例如: - /volume1/docker/si-bot/data:/app/data
@@ -47,6 +53,11 @@ services:
     container_name: endfield-mcp
     restart: unless-stopped
     working_dir: /app
+    environment:
+      # 如启用 mcp 侧车且需要代理拉取 GitHub，可填写 HTTP_PROXY / HTTPS_PROXY
+      HTTP_PROXY: ""
+      HTTPS_PROXY: ""
+      NO_PROXY: "localhost,127.0.0.1"
     command: >
       sh -c "bunx --yes github:3aKHP/Endfield-MCP --transport http --port 3000"
     ports:

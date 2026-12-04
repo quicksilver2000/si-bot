@@ -9,6 +9,8 @@ from typing import Any
 
 import aiohttp
 
+from si_bot.config import proxy_for_url
+
 logger = logging.getLogger(__name__)
 
 _PROFESSION_MAP = {
@@ -65,7 +67,14 @@ def _extract_attr_map(char_entry: dict[str, Any]) -> dict[int, float]:
 class EndfieldDataStore:
     """In-memory normalized store backed by cache/gamedata_index.json or seed_gamedata.json."""
 
-    def __init__(self, cache_dir: Path | str, seed_path: Path | str | None = None) -> None:
+    def __init__(
+        self,
+        cache_dir: Path | str,
+        seed_path: Path | str | None = None,
+        *,
+        proxy_url: str = "",
+        direct_domains: tuple[str, ...] = (),
+    ) -> None:
         self.cache_dir = Path(cache_dir)
         self.cache_file = self.cache_dir / "gamedata_index.json"
         self.seed_path = (
@@ -73,6 +82,8 @@ class EndfieldDataStore:
             if seed_path is not None
             else Path(__file__).resolve().parents[3] / "data" / "seed_gamedata.json"
         )
+        self._proxy_url = proxy_url
+        self._direct_domains = direct_domains
         self.data: dict[str, Any] = {}
         self.load()
 
@@ -253,6 +264,7 @@ class EndfieldDataStore:
             async with session.get(
                 url,
                 headers=headers,
+                proxy=proxy_for_url(url, self._proxy_url, self._direct_domains),
                 timeout=aiohttp.ClientTimeout(total=45),
             ) as resp:
                 if resp.status >= 400:

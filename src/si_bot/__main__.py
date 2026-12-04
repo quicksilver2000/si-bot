@@ -54,7 +54,7 @@ class BotApplication:
 async def build_app(settings: Settings | None = None) -> BotApplication:
     """Construct and wire all services, plugins, and gateway clients."""
     cfg = settings or Settings()
-    session = aiohttp.ClientSession()
+    session = aiohttp.ClientSession(trust_env=False)
     db = Database(cfg.db_path)
 
     token_mgr = QQTokenManager(
@@ -65,10 +65,21 @@ async def build_app(settings: Settings | None = None) -> BotApplication:
     )
     rest = QQRestClient(session=session, token_manager=token_mgr, api_base=cfg.qq_api_base)
 
+    proxy_url = cfg.effective_overseas_proxy
+    direct_domains = cfg.direct_domain_list
+
     planner = ProductionPlanner(cfg.recipes_path)
-    gamedata = EndfieldDataStore(cfg.cache_dir)
+    gamedata = EndfieldDataStore(
+        cfg.cache_dir,
+        proxy_url=proxy_url,
+        direct_domains=direct_domains,
+    )
     planner.merge_recipes(gamedata.get_synced_recipes())
-    puzzle = PuzzleStore(cfg.cache_dir)
+    puzzle = PuzzleStore(
+        cfg.cache_dir,
+        proxy_url=proxy_url,
+        direct_domains=direct_domains,
+    )
     news = EndfieldNewsClient(
         session=session,
         gamedata=gamedata,
@@ -78,7 +89,11 @@ async def build_app(settings: Settings | None = None) -> BotApplication:
     services = {
         "http_session": session,
         "skland": SklandClient(session),
-        "gacha": EndfieldGachaClient(session),
+        "gacha": EndfieldGachaClient(
+            session,
+            proxy_url=proxy_url,
+            direct_domains=direct_domains,
+        ),
         "planner": planner,
         "gamedata": gamedata,
         "puzzle": puzzle,
@@ -91,6 +106,8 @@ async def build_app(settings: Settings | None = None) -> BotApplication:
             llm_api_key=cfg.llm_api_key,
             llm_model=cfg.llm_model,
             mcp_url=cfg.endfield_mcp_url,
+            proxy_url=proxy_url,
+            direct_domains=direct_domains,
         ),
     }
 

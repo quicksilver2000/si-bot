@@ -9,6 +9,8 @@ from urllib.parse import parse_qs, urlparse
 
 import aiohttp
 
+from si_bot.config import proxy_for_url
+
 CN_GACHA_HOST = "https://ef-webview.hypergryph.com"
 GLOBAL_GACHA_HOST = "https://ef-webview.gryphline.com"
 
@@ -46,8 +48,16 @@ def parse_gacha_input(raw_input: str) -> tuple[str, str, str]:
 class EndfieldGachaClient:
     """Async client to sync character pull history from Endfield webview API."""
 
-    def __init__(self, session: aiohttp.ClientSession) -> None:
+    def __init__(
+        self,
+        session: aiohttp.ClientSession,
+        *,
+        proxy_url: str = "",
+        direct_domains: tuple[str, ...] = (),
+    ) -> None:
         self._session = session
+        self._proxy_url = proxy_url
+        self._direct_domains = direct_domains
 
     async def fetch_pool_records(
         self,
@@ -76,6 +86,7 @@ class EndfieldGachaClient:
             async with self._session.get(
                 url,
                 params=params,
+                proxy=proxy_for_url(url, self._proxy_url, self._direct_domains),
                 timeout=aiohttp.ClientTimeout(total=15),
             ) as resp:
                 data = await resp.json(content_type=None)

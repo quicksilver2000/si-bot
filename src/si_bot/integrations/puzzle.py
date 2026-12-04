@@ -9,6 +9,8 @@ from typing import Any
 
 import aiohttp
 
+from si_bot.config import proxy_for_url
+
 _ID_NORM_RE = re.compile(r"[\s_\-Δ△]+")
 
 
@@ -210,7 +212,14 @@ def solve_circuit_puzzle(
 class PuzzleStore:
     """Stores efsim piece shapes & presets with GitHub live sync."""
 
-    def __init__(self, cache_dir: Path | str, seed_path: Path | str | None = None) -> None:
+    def __init__(
+        self,
+        cache_dir: Path | str,
+        seed_path: Path | str | None = None,
+        *,
+        proxy_url: str = "",
+        direct_domains: tuple[str, ...] = (),
+    ) -> None:
         self.cache_dir = Path(cache_dir)
         self.cache_file = self.cache_dir / "puzzles_index.json"
         self.seed_path = (
@@ -218,6 +227,8 @@ class PuzzleStore:
             if seed_path is not None
             else Path(__file__).resolve().parents[3] / "data" / "seed_puzzles.json"
         )
+        self._proxy_url = proxy_url
+        self._direct_domains = direct_domains
         self.pieces: dict[str, Any] = {}
         self.presets: dict[str, Any] = {}
         self.load()
@@ -277,18 +288,22 @@ class PuzzleStore:
             "Accept": "application/vnd.github.raw+json",
         }
         base = efsim_api_base.rstrip("/")
+        cfg_url = f"{base}/config.json"
         async with session.get(
-            f"{base}/config.json",
+            cfg_url,
             headers=headers,
+            proxy=proxy_for_url(cfg_url, self._proxy_url, self._direct_domains),
             timeout=aiohttp.ClientTimeout(total=30),
         ) as resp:
             if resp.status >= 400:
                 raise RuntimeError(f"Failed to fetch efsim config.json: HTTP {resp.status}")
             pieces = await resp.json(content_type=None)
 
+        presets_url = f"{base}/presets.json"
         async with session.get(
-            f"{base}/presets.json",
+            presets_url,
             headers=headers,
+            proxy=proxy_for_url(presets_url, self._proxy_url, self._direct_domains),
             timeout=aiohttp.ClientTimeout(total=30),
         ) as resp:
             if resp.status >= 400:

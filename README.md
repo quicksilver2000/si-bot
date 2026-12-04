@@ -108,6 +108,8 @@ docker compose logs -f si-bot
 
 启动后在 QQ 群里 `@机器人 /数据更新`，即可在线同步最新 `EndfieldData` 游戏数据与 `EFSIM` 拼图库。
 
+> **大陆外访问代理说明（可选）**：如果 NAS 访问 GitHub API 较慢或超时，可在 `docker-compose.yml` 的 `environment` 中设置 `OVERSEAS_PROXY: "http://你的代理IP:端口"`。程序内置智能分流：**仅 GitHub、海外大模型及国际服抽卡接口走该代理**，QQ 官方接口、森空岛、国服接口及内网地址始终强制直连，不会影响 QQ 开放平台 IP 白名单校验。
+
 如需同时启用 `Endfield-MCP` 侧车服务，将 `docker-compose.yml` 中 `ENDFIELD_MCP_URL` 设为 `http://endfield-mcp:3000/mcp` 并使用：
 
 ```bash
