@@ -509,7 +509,7 @@ def render_production_card(target_item: str, target_rate: float, plan: dict[str,
     for m in machines:
         draw.text(
             (40, my),
-            f"• {m['machine']} x{m['count']} ({m['exact']:.2f}台) [{m['item']}]",
+            f"◆ {m['machine']} x{m['count']} ({m['exact']:.2f}台) [{m['item']}]",
             font=get_font(15),
             fill=TEXT,
         )
@@ -520,7 +520,7 @@ def render_production_card(target_item: str, target_rate: float, plan: dict[str,
     draw.text((rx0 + 16, y + 10), "原始矿产 / 基础输入 (/min)", font=get_font(18), fill=CYAN)
     iy = y + 40
     for raw in raw_inputs:
-        draw.text((rx0 + 16, iy), f"• {raw['item']}: {raw['rate']:.2f} /min", font=get_font(16), fill=TEXT)
+        draw.text((rx0 + 16, iy), f"◆ {raw['item']}: {raw['rate']:.2f} /min", font=get_font(16), fill=TEXT)
         iy += 28
 
     y += top_h + 16
@@ -903,7 +903,7 @@ def render_weapon_card(
     else:
         for z in zones[:5]:
             co = "、".join(z.get("co_weapons") or []) or "无其他同区武器"
-            draw.text((42, zy), f"• {z['zone_name']}", font=get_font(17), fill=YELLOW)
+            draw.text((42, zy), f"◆ {z['zone_name']}", font=get_font(17), fill=YELLOW)
             draw.text((42, zy + 22), f"  可顺带刷取: {co[:48]}", font=get_font(14), fill=MUTED)
             zy += 50
 
@@ -943,7 +943,7 @@ def render_equip_card(suit: dict[str, Any]) -> bytes:
         draw.text((42, py), "暂无部位列表", font=get_font(16), fill=MUTED)
     else:
         for p in pieces:
-            draw.text((42, py), f"• {p}", font=get_font(17), fill=TEXT)
+            draw.text((42, py), f"◆ {p}", font=get_font(17), fill=TEXT)
             py += 32
 
     draw_footer(draw, width, height, f"套装 ID: {suit.get('id', '')}")
@@ -1530,7 +1530,7 @@ def render_group_admin_card(
     for cat in all_categories:
         enabled = cat not in disabled
         col = GREEN if enabled else RED
-        draw.text((44, cy), f"• {cat}", font=get_font(18), fill=TEXT)
+        draw.text((44, cy), f"◆ {cat}", font=get_font(18), fill=TEXT)
         draw.text((340, cy), "已启用" if enabled else "已关闭", font=get_font(18), fill=col)
         cy += 38
 

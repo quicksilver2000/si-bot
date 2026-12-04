@@ -185,3 +185,56 @@ async def test_fetch_table_timeout_gives_descriptive_error(tmp_path: Path) -> No
     msg = str(exc_info.value)
     assert "CharacterTable.json" in msg
     assert "超时" in msg
+
+
+def test_energy_point_zones_get_distinct_names_even_when_table_names_are_generic(
+    tmp_path: Path,
+) -> None:
+    """EndfieldData names every energy point group `能量淤积点`; they must stay distinguishable."""
+    store = EndfieldDataStore(tmp_path / "cache")
+    generic = {"id": 900, "text": ""}
+    compiled = store.compile_tables(
+        i18n={"900": "能量淤积点", "901": "谷地刻写券", "902": "武陵刻写券"},
+        char_tbl={},
+        wpn_tbl={},
+        equip_tbl={},
+        suit_tbl={},
+        item_tbl={
+            "item_gem_stable_energy_point_tundra": {"name": {"id": 901, "text": ""}},
+            "item_gem_stable_energy_point_wuling": {"name": {"id": 902, "text": ""}},
+        },
+        gem_tbl={},
+        gem_tag_id_tbl={},
+        gem_wpn_tbl={},
+        energy_tbl={
+            "world_energy_point_group03": {
+                "gameGroupName": generic,
+                "gemCustomItemId": "item_gem_stable_energy_point_tundra",
+                "gemRandId": "item_gem_gold_ep_taiyuan_3",
+            },
+            "world_energy_point_group09": {
+                "gameGroupName": generic,
+                "gemCustomItemId": "item_gem_stable_energy_point_wuling",
+                "gemRandId": "item_gem_gold_ep_wuling_5",
+            },
+        },
+        craft_tbl={},
+        building_tbl={},
+    )
+    names = {z["id"]: z["name"] for z in compiled["essence_zones"]}
+    assert names["world_energy_point_group03"] == "四号谷地 · 淤积点03"
+    assert names["world_energy_point_group09"] == "武陵 · 淤积点05"
+
+    # Caches synced before this fix still hold the generic name -> still distinguishable.
+    store.data = {
+        "gems": {"attr_agi": {"name": "敏捷提升"}},
+        "weapons": {},
+        "essence_zones": [
+            {"id": "world_energy_point_group03", "name": "能量淤积点", "prim_terms": ["attr_agi"]},
+            {"id": "world_energy_point_group09", "name": "能量淤积点", "prim_terms": ["attr_agi"]},
+        ],
+    }
+    res = store.find_weapon_essence_spots("敏捷提升")
+    assert res is not None
+    zone_names = [z["zone_name"] for z in res["zones"]]
+    assert zone_names == ["淤积点03", "淤积点09"]

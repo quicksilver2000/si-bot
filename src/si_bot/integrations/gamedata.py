@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
+import re
 from pathlib import Path
 from typing import Any
 
@@ -13,6 +14,22 @@ import aiohttp
 from si_bot.config import proxy_for_url
 
 logger = logging.getLogger(__name__)
+
+# EndfieldData gives every energy point group the same generic name, so build a distinct one.
+_GENERIC_ZONE_NAMES = frozenset({"", "能量淤积点"})
+_REGION_ALIASES = {"谷地": "四号谷地"}
+
+
+def _zone_display_name(gid: str, base: str, region_raw: str, rand_id: str) -> str:
+    """Return a distinguishable energy point name like `四号谷地 · 淤积点02`."""
+    if base not in _GENERIC_ZONE_NAMES and base != gid:
+        return base
+    region = region_raw.replace("刻写券", "").strip()
+    region = _REGION_ALIASES.get(region, region)
+    m = re.search(r"_(\d+)$", rand_id or "") or re.search(r"(\d+)$", gid)
+    num = int(m.group(1)) if m else 0
+    prefix = f"{region} · " if region else ""
+    return f"{prefix}淤积点{num:02d}" if num else f"{prefix}淤积点"
 
 _PROFESSION_MAP = {
     0: "近卫",
@@ -248,9 +265,13 @@ class EndfieldDataStore:
                     }
                     if w_tags and w_tags.issubset(zone_all):
                         co_weapons.append(str(w.get("name", w.get("id", ""))))
+                zone_name = str(z.get("name") or z.get("id") or "未知淤积点")
+                if zone_name in _GENERIC_ZONE_NAMES:
+                    # Older synced caches stored the generic name; keep zones distinguishable.
+                    zone_name = _zone_display_name(str(z.get("id") or ""), zone_name, "", "")
                 matched_zones.append(
                     {
-                        "zone_name": str(z.get("name", z.get("id", "未知淤积点"))),
+                        "zone_name": zone_name,
                         "co_weapons": co_weapons[:6],
                     }
                 )
@@ -537,7 +558,12 @@ class EndfieldDataStore:
                 zones_out.append(
                     {
                         "id": gid,
-                        "name": _resolve_i18n(z.get("gameGroupName"), i18n, gid),
+                        "name": _zone_display_name(
+                            gid,
+                            _resolve_i18n(z.get("gameGroupName"), i18n, gid),
+                            item_name_by_id.get(str(z.get("gemCustomItemId") or ""), ""),
+                            str(z.get("gemRandId") or ""),
+                        ),
                         "prim_terms": [
                             term_to_tag.get(str(t), str(t)) for t in (z.get("primAttrTermIds") or [])
                         ],
