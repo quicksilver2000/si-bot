@@ -104,3 +104,20 @@ def register_core_plugin(router: BotRouter) -> None:
             )
         except Exception as exc:
             await ctx.reply_text(f"同步失败（已保留现有本地数据）：{exc}")
+
+    @router.command(
+        "whoami",
+        aliases=("我的id", "openid", "myid"),
+        usage="/我的ID",
+        summary="查看当前账号的 OpenID（用于管理员配置）",
+        category="系统核心",
+    )
+    async def cmd_whoami(ctx: CommandContext) -> None:
+        lines = [f"你的 OpenID: {ctx.event.user_openid}"]
+        if ctx.event.group_openid:
+            lines.append(f"当前群 OpenID: {ctx.event.group_openid}")
+        lines.append(
+            "提示：可将你的 OpenID 填入 docker-compose.yml 的 BOT_ADMIN_OPENIDS，"
+            "或通过 /群管理 添加管理 <OpenID> 授权。"
+        )
+        await ctx.reply_text("\n".join(lines))

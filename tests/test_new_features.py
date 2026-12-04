@@ -18,6 +18,7 @@ from si_bot.integrations.news import EndfieldNewsClient
 from si_bot.integrations.production import ProductionPlanner
 from si_bot.integrations.puzzle import PuzzleStore
 from si_bot.integrations.skland import SklandClient
+from si_bot.plugins.core import register_core_plugin
 from si_bot.qq import MessageEvent, QQRestClient
 
 
@@ -182,3 +183,31 @@ def test_empty_nas_data_volume_falls_back_to_bundled_defaults(tmp_path: Path) ->
 
     puzzle = PuzzleStore(empty_data / "cache")
     assert puzzle.find_preset("V40001-1") is not None
+
+
+async def test_whoami_command_returns_openids(tmp_path: Path) -> None:
+    db = Database(tmp_path / "whoami.db")
+    await db.connect()
+    try:
+        api = AsyncMock(spec=QQRestClient)
+        api.send_text = AsyncMock(return_value={})
+        router = BotRouter(api=api, db=db, settings=Settings(DB_PATH=tmp_path / "whoami.db"))
+        register_core_plugin(router)
+
+        ev = MessageEvent.from_dispatch(
+            "GROUP_AT_MESSAGE_CREATE",
+            {
+                "id": "m_id",
+                "content": "/我的ID",
+                "group_openid": "GRP_OPEN_XYZ",
+                "author": {"member_openid": "USR_OPEN_123"},
+            },
+        )
+        assert ev is not None
+        await router.handle_event(ev)
+
+        reply = api.send_text.await_args.args[2]
+        assert "USR_OPEN_123" in reply
+        assert "GRP_OPEN_XYZ" in reply
+    finally:
+        await db.close()
