@@ -1055,24 +1055,77 @@ def render_domain_card(nickname: str, domains: list[dict[str, Any]]) -> bytes:
 
 def render_monument_card(nickname: str, monuments: list[dict[str, Any]]) -> bytes:
     """Render Shadow Monument (影拓丰碑) records card."""
-    width = 860
-    height = max(320, 210 + max(1, len(monuments)) * 56)
+    width = 900
+    rows = monuments[:12]
+    is_rich = any(
+        "normal_cleared" in mn or "hard_cleared" in mn or mn.get("event_name") for mn in rows
+    )
+    row_h = 72 if is_rich else 48
+    row_step = row_h + 10
+    height = max(320, 170 + max(1, len(rows)) * row_step + 44)
     img, draw = create_canvas(width, height)
     y = draw_header(draw, width, f"影拓丰碑通关记录 // {nickname}")
 
-    if not monuments:
+    if not rows:
         draw_panel(draw, (24, y, width - 24, y + 110), accent=ORANGE)
         draw.text((42, y + 40), "暂无影拓丰碑通关记录，快去挑战吧！", font=get_font(18), fill=MUTED)
         draw_footer(draw, width, height)
         return image_to_png_bytes(img)
 
-    for mn in monuments[:10]:
-        st_color = GREEN if mn.get("cleared") else MUTED
-        draw_panel(draw, (24, y, width - 24, y + 46), accent=st_color)
-        draw.text((42, y + 12), f"{mn['name']} · {mn['stage']}", font=get_font(18), fill=TEXT)
-        draw.text((460, y + 12), f"评分: {mn['score']}  ★{mn['stars']}", font=get_font(17), fill=YELLOW)
-        draw.text((700, y + 12), "已通关" if mn.get("cleared") else "未通关", font=get_font(17), fill=st_color)
-        y += 54
+    for mn in rows:
+        hard_ok = bool(mn.get("hard_cleared"))
+        norm_ok = bool(mn.get("normal_cleared"))
+        cleared = bool(mn.get("cleared") or norm_ok or hard_ok)
+        st_color = GREEN if (hard_ok or (cleared and not is_rich)) else (YELLOW if norm_ok else MUTED)
+        draw_panel(draw, (24, y, width - 24, y + row_h), accent=st_color)
+
+        title_prefix = f"[{mn['event_name']}] " if mn.get("event_name") else ""
+        stage_suffix = "" if is_rich else f" · {mn.get('stage', '-')}"
+        plated_tag = " [镀层]" if mn.get("plated") else ""
+        draw.text(
+            (42, y + 10),
+            f"{title_prefix}{mn.get('name', '影拓丰碑')}{stage_suffix}{plated_tag}"[:42],
+            font=get_font(18),
+            fill=TEXT,
+        )
+
+        if "normal_cleared" in mn or "hard_cleared" in mn:
+            n_txt = "普通:已通" if norm_ok else "普通:未通"
+            h_txt = "苦难:已通" if hard_ok else "苦难:未通"
+            draw.text((width - 42, y + 12), f"{n_txt}  |  {h_txt}", font=get_font(16), fill=st_color, anchor="rt")
+
+            meta_parts: list[str] = []
+            if mn.get("stage"):
+                meta_parts.append(str(mn["stage"]))
+            if mn.get("normal_ts") is not None:
+                meta_parts.append(f"普通 {mn['normal_ts']}s")
+            if mn.get("hard_ts") is not None:
+                meta_parts.append(f"苦难 {mn['hard_ts']}s")
+            if mn.get("score"):
+                meta_parts.append(f"指标:{mn['score']}")
+            if mn.get("team"):
+                meta_parts.append(f"阵容: {' / '.join(mn['team'])}")
+            draw.text(
+                (42, y + 40),
+                ("  |  ".join(meta_parts) or "暂无最快通关记录")[:64],
+                font=get_font(15),
+                fill=MUTED,
+            )
+        else:
+            draw.text(
+                (480, y + 12),
+                f"评分: {mn.get('score', 0)}  ★{mn.get('stars', 0)}",
+                font=get_font(17),
+                fill=YELLOW,
+            )
+            draw.text(
+                (width - 42, y + 12),
+                "已通关" if cleared else "未通关",
+                font=get_font(17),
+                fill=st_color,
+                anchor="rt",
+            )
+        y += row_step
 
     draw_footer(draw, width, height)
     return image_to_png_bytes(img)
@@ -1080,7 +1133,7 @@ def render_monument_card(nickname: str, monuments: list[dict[str, Any]]) -> byte
 
 def render_crisis_card(nickname: str, crisis: list[dict[str, Any]]) -> bytes:
     """Render Contingency Contract (危机合约) records card."""
-    width = 860
+    width = 880
     height = max(320, 210 + max(1, len(crisis)) * 78)
     img, draw = create_canvas(width, height)
     y = draw_header(draw, width, f"危机合约挑战记录 // {nickname}")
@@ -1093,10 +1146,17 @@ def render_crisis_card(nickname: str, crisis: list[dict[str, Any]]) -> bytes:
 
     for cc in crisis[:6]:
         draw_panel(draw, (24, y, width - 24, y + 66), accent=RED)
-        draw.text((42, y + 10), f"{cc['season_name']}   [{cc['rank']}]", font=get_font(20), fill=YELLOW)
+        stage_suffix = f" · {cc['stage_name']}" if cc.get("stage_name") else ""
+        draw.text(
+            (42, y + 10),
+            f"{cc['season_name']}{stage_suffix}   [{cc['rank']}]",
+            font=get_font(20),
+            fill=YELLOW,
+        )
+        attempts_part = f"   |   挑战: {cc['attempts']}次" if cc.get("attempts") else ""
         draw.text(
             (42, y + 38),
-            f"最高分: {cc['max_score']}   |   指标数: {cc['tags_count']}   |   任务: {cc['tasks_done']}/{cc['tasks_total']}",
+            f"最高分: {cc['max_score']}   |   指标数: {cc['tags_count']}   |   任务: {cc['tasks_done']}/{cc['tasks_total']}{attempts_part}",
             font=get_font(16),
             fill=TEXT,
         )

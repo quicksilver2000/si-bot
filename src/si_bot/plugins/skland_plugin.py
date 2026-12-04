@@ -385,6 +385,45 @@ def register_skland_plugin(router: BotRouter, scheduler: DailyScheduler) -> None
         if data is not None:
             await ctx.reply_image(render_domain_card(data["nickname"], data["domains"]))
 
+    async def _fetch_section_with_fallback(
+        ctx: CommandContext,
+        fetcher: Any,
+        field: str,
+        label: str,
+    ) -> tuple[str, list[dict[str, Any]]] | None:
+        acct = await ctx.db.get_skland_account(ctx.event.user_openid)
+        if not acct:
+            await ctx.reply_text("请先发送 /绑定 或 /森空岛管理 完成账号绑定。")
+            return None
+        skland: SklandClient = ctx.services["skland"]
+        primary_exc: SklandError | None = None
+        try:
+            res = await _with_cred_refresh(
+                ctx.db,
+                skland,
+                acct,
+                lambda c, s: fetcher(skland, c, s, acct),
+            )
+            items = res.get(field) or []
+            if items:
+                return str(res.get("nickname") or acct["nickname"]), items
+        except SklandError as exc:
+            primary_exc = exc
+
+        try:
+            card = await _with_cred_refresh(
+                ctx.db,
+                skland,
+                acct,
+                lambda c, s: skland.get_endfield_card(
+                    c, s, role_id=acct["role_id"], server_id=acct["server_id"]
+                ),
+            )
+            return str(card.get("nickname") or acct["nickname"]), card.get(field) or []
+        except SklandError as exc:
+            await ctx.reply_text(f"获取{label}数据失败：{primary_exc or exc}")
+            return None
+
     @router.command(
         "monument",
         aliases=("影拓丰碑", "丰碑", "monument"),
@@ -393,9 +432,17 @@ def register_skland_plugin(router: BotRouter, scheduler: DailyScheduler) -> None
         category="森空岛终端",
     )
     async def cmd_monument(ctx: CommandContext) -> None:
-        data = await _fetch_card_or_notify(ctx)
-        if data is not None:
-            await ctx.reply_image(render_monument_card(data["nickname"], data["monuments"]))
+        res = await _fetch_section_with_fallback(
+            ctx,
+            lambda sk, c, s, a: sk.get_endfield_monuments(
+                c, s, role_id=a["role_id"], server_id=a["server_id"]
+            ),
+            "monuments",
+            "影拓丰碑",
+        )
+        if res is not None:
+            nickname, monuments = res
+            await ctx.reply_image(render_monument_card(nickname, monuments))
 
     @router.command(
         "crisis",
@@ -405,6 +452,14 @@ def register_skland_plugin(router: BotRouter, scheduler: DailyScheduler) -> None
         category="森空岛终端",
     )
     async def cmd_crisis(ctx: CommandContext) -> None:
-        data = await _fetch_card_or_notify(ctx)
-        if data is not None:
-            await ctx.reply_image(render_crisis_card(data["nickname"], data["crisis"]))
+        res = await _fetch_section_with_fallback(
+            ctx,
+            lambda sk, c, s, a: sk.get_endfield_crisis(
+                c, s, role_id=a["role_id"], server_id=a["server_id"]
+            ),
+            "crisis",
+            "危机合约",
+        )
+        if res is not None:
+            nickname, crisis = res
+            await ctx.reply_image(render_crisis_card(nickname, crisis))

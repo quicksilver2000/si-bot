@@ -55,6 +55,161 @@ def generate_skland_signature(
     return final_sign, ts, header_ca_str
 
 
+def _parse_monuments(detail: dict[str, Any]) -> list[dict[str, Any]]:
+    """Parse Umbral Monument (影拓丰碑) from `indieHard` or legacy `card/detail` payloads."""
+    indie_hard = detail.get("indieHard") if isinstance(detail.get("indieHard"), dict) else detail
+    groups = (indie_hard or {}).get("indieHardGroups") or []
+    monuments: list[dict[str, Any]] = []
+    if isinstance(groups, list) and groups:
+        for group in groups:
+            if not isinstance(group, dict):
+                continue
+            event_name = str(group.get("name") or "影拓丰碑")
+            is_active = bool(group.get("isInActivity"))
+            achieve = group.get("achieve") if isinstance(group.get("achieve"), dict) else {}
+            plated = bool(achieve.get("isPlated") or achieve.get("plated"))
+            for pair in group.get("dungeonGroups") or []:
+                if not isinstance(pair, dict):
+                    continue
+                normal = pair.get("normalDungeon") or {}
+                hard = pair.get("hardDungeon") or {}
+                head = normal or hard
+                normal_cleared = bool(normal.get("isPass"))
+                hard_cleared = bool(hard.get("isPass"))
+                n_rec = (
+                    normal.get("bestRecord")
+                    if isinstance(normal.get("bestRecord"), dict)
+                    else {}
+                )
+                h_rec = (
+                    hard.get("bestRecord") if isinstance(hard.get("bestRecord"), dict) else {}
+                )
+                best_rec = h_rec or n_rec
+                n_ts = n_rec.get("passTs")
+                h_ts = h_rec.get("passTs")
+                score = int(best_rec.get("indicatorCount") or best_rec.get("score") or 0)
+                team = [
+                    str(c.get("name") or "")
+                    for c in (best_rec.get("chars") or [])
+                    if isinstance(c, dict) and c.get("name")
+                ][:4]
+                rec_lv = head.get("recommendLevel")
+                stage_label = f"Lv.{rec_lv}" if rec_lv else str(head.get("id") or "-")
+                monuments.append(
+                    {
+                        "event_name": event_name,
+                        "name": str(head.get("name") or event_name),
+                        "stage": stage_label,
+                        "normal_cleared": normal_cleared,
+                        "hard_cleared": hard_cleared,
+                        "cleared": normal_cleared or hard_cleared,
+                        "normal_ts": int(round(n_ts)) if isinstance(n_ts, (int, float)) else None,
+                        "hard_ts": int(round(h_ts)) if isinstance(h_ts, (int, float)) else None,
+                        "score": score,
+                        "stars": 2 if hard_cleared else (1 if normal_cleared else 0),
+                        "plated": plated,
+                        "active": is_active,
+                        "team": team,
+                    }
+                )
+        return monuments
+
+    monuments_raw = detail.get("shadowMonument") or detail.get("monuments") or []
+    if isinstance(monuments_raw, list):
+        for mn in monuments_raw:
+            if isinstance(mn, dict):
+                monuments.append(
+                    {
+                        "name": str(mn.get("name") or mn.get("title") or "影拓丰碑"),
+                        "stage": str(mn.get("stage") or mn.get("stageName") or "-"),
+                        "score": int(mn.get("score", 0) or 0),
+                        "cleared": bool(mn.get("cleared", mn.get("isPass", False))),
+                        "stars": int(mn.get("stars", 0) or 0),
+                    }
+                )
+    return monuments
+
+
+def _parse_crisis(detail: dict[str, Any]) -> list[dict[str, Any]]:
+    """Parse Contingency Contract (危机合约) from `crisisContract` or legacy payloads."""
+    cc_payload = detail.get("crisisContract")
+    if isinstance(cc_payload, (list, dict)):
+        pairs: list[tuple[dict[str, Any], dict[str, Any]]] = []
+        if isinstance(cc_payload, list):
+            pairs = [(x, {}) for x in cc_payload if isinstance(x, dict)]
+        else:
+            status_obj = cc_payload.get("status")
+            pairs = [
+                (status_obj if isinstance(status_obj, dict) else cc_payload, cc_payload)
+            ]
+        crisis: list[dict[str, Any]] = []
+        for status, src in pairs:
+            tasks_done = 0
+            tasks_total = 0
+            for m_key in ("weeklyMission", "indicatorMission", "stageMission"):
+                m_obj = status.get(m_key)
+                if isinstance(m_obj, dict):
+                    tasks_done += int(m_obj.get("count") or 0)
+                    tasks_total += int(m_obj.get("total") or 0)
+            ind_mission = (
+                status.get("indicatorMission")
+                if isinstance(status.get("indicatorMission"), dict)
+                else {}
+            )
+            unlocked_mods = [
+                m
+                for m in (src.get("indicators") or [])
+                if isinstance(m, dict) and m.get("isUnlock")
+            ]
+            tags_count = int(ind_mission.get("count") or len(unlocked_mods) or 0)
+            achieve = status.get("achieve") if isinstance(status.get("achieve"), dict) else {}
+            attempts = int(status.get("challengeCount") or 0)
+            if achieve.get("isPlated") or achieve.get("plated"):
+                rank = "已镀层"
+            elif achieve.get("name"):
+                rank = str(achieve["name"])
+            else:
+                rank = "已挑战" if attempts > 0 else "未挑战"
+            dungeon = src.get("dungeon") if isinstance(src.get("dungeon"), dict) else {}
+            crisis.append(
+                {
+                    "season_name": str(status.get("name") or "当前赛季"),
+                    "max_score": int(status.get("highest") or 0),
+                    "rank": rank,
+                    "tags_count": tags_count,
+                    "tasks_done": tasks_done,
+                    "tasks_total": tasks_total,
+                    "attempts": attempts,
+                    "stage_name": str(dungeon.get("name") or ""),
+                }
+            )
+        return crisis
+
+    crisis_raw = (
+        detail.get("crisis")
+        or detail.get("contingencyContract")
+        or detail.get("cc")
+        or []
+    )
+    if isinstance(crisis_raw, dict):
+        crisis_raw = [crisis_raw]
+    out: list[dict[str, Any]] = []
+    if isinstance(crisis_raw, list):
+        for cc in crisis_raw:
+            if isinstance(cc, dict):
+                out.append(
+                    {
+                        "season_name": str(cc.get("seasonName") or cc.get("name") or "当前赛季"),
+                        "max_score": int(cc.get("maxScore", cc.get("score", 0)) or 0),
+                        "rank": str(cc.get("rank") or cc.get("medal") or "-"),
+                        "tags_count": int(cc.get("tagsCount", len(cc.get("tags") or [])) or 0),
+                        "tasks_done": int(cc.get("tasksDone", 0) or 0),
+                        "tasks_total": int(cc.get("tasksTotal", 0) or 0),
+                    }
+                )
+    return out
+
+
 class SklandClient:
     """Async client for Hypergryph Passport QR login and Skland Endfield endpoints."""
 
@@ -290,6 +445,75 @@ class SklandClient:
             "raw": data,
         }
 
+    async def _fetch_card_endpoint(
+        self,
+        path: str,
+        cred: str,
+        sign_token: str,
+        *,
+        role_id: str,
+        server_id: str,
+    ) -> dict[str, Any]:
+        params: dict[str, Any] = {}
+        if role_id:
+            params["roleId"] = role_id
+        if server_id:
+            params["serverId"] = server_id
+        extra = {"sk-game-role": f"3_{role_id}_{server_id}"} if role_id else {}
+        resp = await self._signed_request(
+            "GET",
+            path,
+            cred=cred,
+            sign_token=sign_token,
+            query_params=params or None,
+            extra_headers=extra,
+        )
+        data = resp.get("data") or {}
+        detail = data.get("detail") or data
+        return detail if isinstance(detail, dict) else {}
+
+    async def get_endfield_monuments(
+        self,
+        cred: str,
+        sign_token: str,
+        *,
+        role_id: str,
+        server_id: str,
+    ) -> dict[str, Any]:
+        """Fetch Shadow Monument (影拓丰碑) records from `/api/v1/game/endfield/card/indie-hard`."""
+        detail = await self._fetch_card_endpoint(
+            "/api/v1/game/endfield/card/indie-hard",
+            cred,
+            sign_token,
+            role_id=role_id,
+            server_id=server_id,
+        )
+        return {
+            "nickname": str((detail.get("base") or {}).get("name") or ""),
+            "monuments": _parse_monuments(detail),
+        }
+
+    async def get_endfield_crisis(
+        self,
+        cred: str,
+        sign_token: str,
+        *,
+        role_id: str,
+        server_id: str,
+    ) -> dict[str, Any]:
+        """Fetch Crisis Contract (危机合约) records from `/api/v1/game/endfield/card/crisis-contract`."""
+        detail = await self._fetch_card_endpoint(
+            "/api/v1/game/endfield/card/crisis-contract",
+            cred,
+            sign_token,
+            role_id=role_id,
+            server_id=server_id,
+        )
+        return {
+            "nickname": str((detail.get("base") or {}).get("name") or ""),
+            "crisis": _parse_crisis(detail),
+        }
+
     async def get_endfield_card(
         self,
         cred: str,
@@ -299,22 +523,13 @@ class SklandClient:
         server_id: str,
     ) -> dict[str, Any]:
         """Fetch Endfield player detail card (stamina, level, characters)."""
-        params: dict[str, Any] = {}
-        if role_id:
-            params["roleId"] = role_id
-        if server_id:
-            params["serverId"] = server_id
-        extra = {"sk-game-role": f"3_{role_id}_{server_id}"} if role_id else {}
-
-        resp = await self._signed_request(
-            "GET",
+        detail = await self._fetch_card_endpoint(
             "/api/v1/game/endfield/card/detail",
-            cred=cred,
-            sign_token=sign_token,
-            query_params=params or None,
-            extra_headers=extra,
+            cred,
+            sign_token,
+            role_id=role_id,
+            server_id=server_id,
         )
-        detail = (resp.get("data") or {}).get("detail") or (resp.get("data") or {})
         base = detail.get("base") or {}
         dungeon = detail.get("dungeon") or detail.get("stamina") or {}
         daily_mission = detail.get("dailyMission") or {}
@@ -393,48 +608,8 @@ class SklandClient:
                         }
                     )
 
-        monuments_raw = (
-            detail.get("shadowMonument")
-            or detail.get("monuments")
-            or detail.get("achieve")
-            or []
-        )
-        monuments: list[dict[str, Any]] = []
-        if isinstance(monuments_raw, list):
-            for mn in monuments_raw:
-                if isinstance(mn, dict):
-                    monuments.append(
-                        {
-                            "name": str(mn.get("name") or mn.get("title") or "影拓丰碑"),
-                            "stage": str(mn.get("stage") or mn.get("stageName") or "-"),
-                            "score": int(mn.get("score", 0) or 0),
-                            "cleared": bool(mn.get("cleared", mn.get("isPass", False))),
-                            "stars": int(mn.get("stars", 0) or 0),
-                        }
-                    )
-
-        crisis_raw = (
-            detail.get("crisis")
-            or detail.get("contingencyContract")
-            or detail.get("cc")
-            or []
-        )
-        if isinstance(crisis_raw, dict):
-            crisis_raw = [crisis_raw]
-        crisis: list[dict[str, Any]] = []
-        if isinstance(crisis_raw, list):
-            for cc in crisis_raw:
-                if isinstance(cc, dict):
-                    crisis.append(
-                        {
-                            "season_name": str(cc.get("seasonName") or cc.get("name") or "当前赛季"),
-                            "max_score": int(cc.get("maxScore", cc.get("score", 0)) or 0),
-                            "rank": str(cc.get("rank") or cc.get("medal") or "-"),
-                            "tags_count": int(cc.get("tagsCount", len(cc.get("tags") or [])) or 0),
-                            "tasks_done": int(cc.get("tasksDone", 0) or 0),
-                            "tasks_total": int(cc.get("tasksTotal", 0) or 0),
-                        }
-                    )
+        monuments = _parse_monuments(detail)
+        crisis = _parse_crisis(detail)
 
         extra_items: list[tuple[str, str]] = [
             ("开拓等级", f"Lv.{base.get('level', '?')}"),

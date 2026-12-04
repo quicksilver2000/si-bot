@@ -18,6 +18,7 @@ from si_bot.framework import BotRouter, DailyScheduler
 from si_bot.integrations.skland import SklandClient, generate_skland_signature
 from si_bot.plugins import skland_plugin
 from si_bot.qq import MessageEvent, QQRestClient
+from si_bot.render import render_crisis_card, render_monument_card
 
 
 def test_generate_skland_signature_vector() -> None:
@@ -343,5 +344,170 @@ async def test_skland_qr_scan_expired_status(
                 assert api.send_text.await_count == 1
                 reply_text = str(api.send_text.await_args.args[2])
                 assert "二维码已过期" in reply_text
+    finally:
+        await db.close()
+
+
+async def test_skland_indie_hard_monument_and_crisis_contract_endpoints(
+    tmp_path: Path,
+) -> None:
+    async def handle_indie_hard(request: web.Request) -> web.Response:
+        assert request.headers.get("sk-game-role") == "3_EF_MON_1_1"
+        return web.json_response(
+            {
+                "code": 0,
+                "data": {
+                    "base": {"name": "丰碑管理员"},
+                    "indieHard": {
+                        "indieHardGroups": [
+                            {
+                                "id": "ih_1",
+                                "name": "影拓丰碑·灼痛疤痕",
+                                "isInActivity": True,
+                                "achieve": {"isPlated": True},
+                                "dungeonGroups": [
+                                    {
+                                        "normalDungeon": {
+                                            "id": "stg_n1",
+                                            "name": "寂灭高地",
+                                            "recommendLevel": 70,
+                                            "isPass": True,
+                                            "bestRecord": {
+                                                "passTs": 48,
+                                                "indicatorCount": 4,
+                                                "chars": [
+                                                    {"name": "莱万汀"},
+                                                    {"name": "佩丽卡"},
+                                                ],
+                                            },
+                                        },
+                                        "hardDungeon": {
+                                            "id": "stg_h1",
+                                            "name": "寂灭高地",
+                                            "recommendLevel": 80,
+                                            "isPass": True,
+                                            "bestRecord": {
+                                                "passTs": 75,
+                                                "indicatorCount": 8,
+                                                "chars": [
+                                                    {"name": "莱万汀"},
+                                                    {"name": "佩丽卡"},
+                                                    {"name": "祀"},
+                                                ],
+                                            },
+                                        },
+                                    }
+                                ],
+                            }
+                        ]
+                    },
+                },
+            }
+        )
+
+    async def handle_crisis_contract(request: web.Request) -> web.Response:
+        assert request.headers.get("sk-game-role") == "3_EF_MON_1_1"
+        return web.json_response(
+            {
+                "code": 0,
+                "data": {
+                    "base": {"name": "丰碑管理员"},
+                    "crisisContract": {
+                        "status": {
+                            "id": "cc_1",
+                            "name": "危机合约·第一赛季",
+                            "highest": 24,
+                            "challengeCount": 5,
+                            "achieve": {"isPlated": True},
+                            "weeklyMission": {"count": 2, "total": 2},
+                            "indicatorMission": {"count": 6, "total": 8},
+                            "stageMission": {"count": 3, "total": 3},
+                        },
+                        "dungeon": {"id": "cc_stg_1", "name": "焦土矿场"},
+                    },
+                },
+            }
+        )
+
+    app = web.Application()
+    app.router.add_get("/api/v1/game/endfield/card/indie-hard", handle_indie_hard)
+    app.router.add_get("/api/v1/game/endfield/card/crisis-contract", handle_crisis_contract)
+
+    db = Database(tmp_path / "monument.db")
+    await db.connect()
+    try:
+        await db.upsert_skland_account(
+            user_openid="U_MON",
+            hg_token="HG_TOK",
+            cred="CRED_M",
+            sign_token="SIGN_M",
+            role_id="EF_MON_1",
+            server_id="1",
+            nickname="丰碑管理员",
+            auto_signin=True,
+        )
+        async with test_utils.TestServer(app) as server:
+            async with aiohttp.ClientSession() as session:
+                client = SklandClient(session)
+                client.ZONAI_BASE = str(server.make_url("")).rstrip("/")  # type: ignore[misc]
+
+                mon_res = await client.get_endfield_monuments(
+                    "CRED_M", "SIGN_M", role_id="EF_MON_1", server_id="1"
+                )
+                assert mon_res["nickname"] == "丰碑管理员"
+                mn = mon_res["monuments"][0]
+                assert mn["event_name"] == "影拓丰碑·灼痛疤痕"
+                assert mn["name"] == "寂灭高地"
+                assert mn["normal_cleared"] is True
+                assert mn["hard_cleared"] is True
+                assert mn["normal_ts"] == 48
+                assert mn["hard_ts"] == 75
+                assert mn["score"] == 8
+                assert mn["plated"] is True
+                assert mn["team"] == ["莱万汀", "佩丽卡", "祀"]
+                assert render_monument_card("丰碑管理员", mon_res["monuments"]).startswith(
+                    b"\x89PNG"
+                )
+
+                cc_res = await client.get_endfield_crisis(
+                    "CRED_M", "SIGN_M", role_id="EF_MON_1", server_id="1"
+                )
+                cc = cc_res["crisis"][0]
+                assert cc["season_name"] == "危机合约·第一赛季"
+                assert cc["stage_name"] == "焦土矿场"
+                assert cc["max_score"] == 24
+                assert cc["rank"] == "已镀层"
+                assert cc["tags_count"] == 6
+                assert cc["tasks_done"] == 11
+                assert cc["tasks_total"] == 13
+                assert cc["attempts"] == 5
+                assert render_crisis_card("丰碑管理员", cc_res["crisis"]).startswith(b"\x89PNG")
+
+                # Verify /影拓丰碑 command end-to-end through BotRouter
+                api = AsyncMock(spec=QQRestClient)
+                api.send_image = AsyncMock(return_value={})
+                api.send_text = AsyncMock(return_value={})
+                router = BotRouter(
+                    api=api,
+                    db=db,
+                    settings=Settings(DB_PATH=tmp_path / "monument.db"),
+                    services={"skland": client},
+                )
+                scheduler = DailyScheduler("Asia/Shanghai")
+                skland_plugin.register_skland_plugin(router, scheduler)
+
+                ev = MessageEvent.from_dispatch(
+                    "GROUP_AT_MESSAGE_CREATE",
+                    {
+                        "id": "m_mon",
+                        "content": "/影拓丰碑",
+                        "group_openid": "G_MON",
+                        "author": {"member_openid": "U_MON"},
+                    },
+                )
+                assert ev is not None
+                await router.handle_event(ev)
+                assert api.send_image.await_count == 1
+                assert bytes(api.send_image.await_args.args[2]).startswith(b"\x89PNG")
     finally:
         await db.close()
