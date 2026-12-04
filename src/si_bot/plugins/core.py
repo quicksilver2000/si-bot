@@ -75,3 +75,32 @@ def register_core_plugin(router: BotRouter) -> None:
             }
         )
         await ctx.reply_image(img)
+
+    @router.command(
+        "update_data",
+        aliases=("数据更新", "同步数据", "更新数据"),
+        usage="/数据更新",
+        summary="从 EndfieldData 与 EFSIM 同步最新游戏与拼图数据",
+        category="系统核心",
+    )
+    async def cmd_update_data(ctx: CommandContext) -> None:
+        session = ctx.services["http_session"]
+        gamedata = ctx.services["gamedata"]
+        puzzle = ctx.services["puzzle"]
+        planner = ctx.services["planner"]
+
+        await ctx.reply_text("正在从 GitHub 同步 EndfieldData 游戏表与 EFSIM 拼图预设，请稍候...")
+        try:
+            gd_stats = await gamedata.sync_from_github(
+                session, ctx.settings.endfield_data_api_base
+            )
+            added_recipes = planner.merge_recipes(gamedata.get_synced_recipes())
+            puzzle_cnt = await puzzle.sync_from_github(session, ctx.settings.efsim_api_base)
+            await ctx.reply_text(
+                "数据同步完成！\n"
+                f"• 干员: {gd_stats['operators']} | 武器: {gd_stats['weapons']} | 套装: {gd_stats['equip_suits']}\n"
+                f"• 物品: {gd_stats['items']} | 淤积点: {gd_stats['essence_zones']} | 新增合成配方: {added_recipes}\n"
+                f"• 电路拼图预设: {puzzle_cnt} 条"
+            )
+        except Exception as exc:
+            await ctx.reply_text(f"同步失败（已保留现有本地数据）：{exc}")

@@ -3,8 +3,13 @@
 from __future__ import annotations
 
 from si_bot.framework import BotRouter, CommandContext
-from si_bot.integrations import EndfieldGachaClient, analyze_pulls
-from si_bot.render import render_gacha_card, render_leaderboard_card
+from si_bot.integrations import EndfieldGachaClient, analyze_pulls, simulate_pulls
+from si_bot.render import (
+    render_gacha_card,
+    render_gacha_sim_card,
+    render_global_gacha_card,
+    render_leaderboard_card,
+)
 
 
 def register_gacha_plugin(router: BotRouter) -> None:
@@ -99,3 +104,42 @@ def register_gacha_plugin(router: BotRouter) -> None:
         )
         png = render_leaderboard_card(entries)
         await ctx.reply_image(png)
+
+    @router.command(
+        "global_gacha",
+        aliases=("全服寻访分析", "全服抽卡", "global_gacha"),
+        usage="/全服寻访分析",
+        summary="查看本协议终端全服匿名汇总寻访统计",
+        category="寻访分析",
+    )
+    async def cmd_global_gacha(ctx: CommandContext) -> None:
+        stats = await ctx.db.get_global_gacha_stats()
+        await ctx.reply_image(render_global_gacha_card(stats))
+
+    @router.command(
+        "gacha_sim",
+        aliases=("寻访模拟", "模拟抽卡", "十连", "sim"),
+        usage="/寻访模拟 [1|10|重置]",
+        summary="按80小保底/120大保底规则模拟终末地寻访",
+        category="寻访分析",
+    )
+    async def cmd_gacha_sim(ctx: CommandContext) -> None:
+        arg = (ctx.args[0].strip().lower() if ctx.args else "10")
+        if arg in ("重置", "reset"):
+            await ctx.db.reset_gacha_sim_state(ctx.event.user_openid)
+            await ctx.reply_text("已重置你的寻访模拟垫抽与大保底计数！")
+            return
+
+        count = 10
+        if arg in ("1", "单抽"):
+            count = 1
+        elif arg in ("10", "十连"):
+            count = 10
+
+        state = await ctx.db.get_gacha_sim_state(ctx.event.user_openid)
+        results, new_state = simulate_pulls(count, state)
+        await ctx.db.save_gacha_sim_state(ctx.event.user_openid, new_state)
+
+        acct = await ctx.db.get_skland_account(ctx.event.user_openid)
+        nickname = acct["nickname"] if acct else ctx.event.user_openid[:8]
+        await ctx.reply_image(render_gacha_sim_card(nickname, results, new_state))

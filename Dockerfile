@@ -35,9 +35,9 @@ RUN apt-get update \
     && useradd --system --gid botuser --create-home botuser
 
 COPY --from=builder /opt/venv /opt/venv
-COPY data/recipes.json /app/data/recipes.json
+COPY data /app/data
 
-RUN mkdir -p /app/data \
+RUN mkdir -p /app/data/cache \
     && chown -R botuser:botuser /app
 
 USER botuser

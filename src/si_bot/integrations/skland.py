@@ -339,6 +339,91 @@ class SklandClient:
                 }
             )
 
+        space_raw = detail.get("spaceShip") or detail.get("spaceship") or {}
+        rooms_raw = space_raw.get("rooms")
+        rooms_list: list[dict[str, Any]] = []
+        if isinstance(rooms_raw, list):
+            for rm in rooms_raw:
+                if isinstance(rm, dict):
+                    staff = rm.get("chars") or rm.get("staff") or []
+                    rooms_list.append(
+                        {
+                            "name": str(rm.get("name") or rm.get("roomName") or rm.get("type") or "舱室"),
+                            "level": int(rm.get("level", 1) or 1),
+                            "type": str(rm.get("type") or "设施"),
+                            "staff_count": len(staff) if isinstance(staff, list) else int(staff or 0),
+                            "status": str(rm.get("status") or "运转中"),
+                        }
+                    )
+        spaceship = {
+            "control_level": int(
+                space_raw.get("controlCenterLevel") or space_raw.get("level") or 1
+            ),
+            "rooms": rooms_list,
+            "total_staff": sum(int(r.get("staff_count", 0)) for r in rooms_list),
+            "summary": str(rooms_raw) if not isinstance(rooms_raw, list) and rooms_raw else f"{len(rooms_list)} 舱室",
+        }
+
+        domains_raw = detail.get("domain") or detail.get("domains") or []
+        domains: list[dict[str, Any]] = []
+        if isinstance(domains_raw, list):
+            for dm in domains_raw:
+                if isinstance(dm, dict):
+                    domains.append(
+                        {
+                            "name": str(dm.get("name") or dm.get("domainName") or "未知区域"),
+                            "level": int(dm.get("level", 1) or 1),
+                            "exploration": str(dm.get("exploration", dm.get("progress", "-"))),
+                            "depot_level": int(dm.get("depotLevel", dm.get("settlementLevel", 1)) or 1),
+                            "nodes_progress": str(
+                                dm.get("collectionProgress") or dm.get("nodes") or "-"
+                            ),
+                        }
+                    )
+
+        monuments_raw = (
+            detail.get("shadowMonument")
+            or detail.get("monuments")
+            or detail.get("achieve")
+            or []
+        )
+        monuments: list[dict[str, Any]] = []
+        if isinstance(monuments_raw, list):
+            for mn in monuments_raw:
+                if isinstance(mn, dict):
+                    monuments.append(
+                        {
+                            "name": str(mn.get("name") or mn.get("title") or "影拓丰碑"),
+                            "stage": str(mn.get("stage") or mn.get("stageName") or "-"),
+                            "score": int(mn.get("score", 0) or 0),
+                            "cleared": bool(mn.get("cleared", mn.get("isPass", False))),
+                            "stars": int(mn.get("stars", 0) or 0),
+                        }
+                    )
+
+        crisis_raw = (
+            detail.get("crisis")
+            or detail.get("contingencyContract")
+            or detail.get("cc")
+            or []
+        )
+        if isinstance(crisis_raw, dict):
+            crisis_raw = [crisis_raw]
+        crisis: list[dict[str, Any]] = []
+        if isinstance(crisis_raw, list):
+            for cc in crisis_raw:
+                if isinstance(cc, dict):
+                    crisis.append(
+                        {
+                            "season_name": str(cc.get("seasonName") or cc.get("name") or "当前赛季"),
+                            "max_score": int(cc.get("maxScore", cc.get("score", 0)) or 0),
+                            "rank": str(cc.get("rank") or cc.get("medal") or "-"),
+                            "tags_count": int(cc.get("tagsCount", len(cc.get("tags") or [])) or 0),
+                            "tasks_done": int(cc.get("tasksDone", 0) or 0),
+                            "tasks_total": int(cc.get("tasksTotal", 0) or 0),
+                        }
+                    )
+
         extra_items: list[tuple[str, str]] = [
             ("开拓等级", f"Lv.{base.get('level', '?')}"),
             (
@@ -346,7 +431,7 @@ class SklandClient:
                 f"{daily_mission.get('dailyActivation', 0)} / {daily_mission.get('maxDailyActivation', 100)}",
             ),
             ("干员数量", f"{len(chars)} 名"),
-            ("帝江号/基建", str(detail.get("spaceShip", {}).get("rooms", "正常运转"))),
+            ("帝江号/基建", spaceship["summary"]),
         ]
 
         return {
@@ -358,4 +443,8 @@ class SklandClient:
             "recover_text": recover_text,
             "extra_items": extra_items,
             "chars": chars,
+            "spaceship": spaceship,
+            "domains": domains,
+            "monuments": monuments,
+            "crisis": crisis,
         }

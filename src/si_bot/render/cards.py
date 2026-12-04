@@ -8,6 +8,7 @@ import qrcode
 from PIL import Image
 
 from .theme import (
+    BORDER,
     CYAN,
     GREEN,
     MUTED,
@@ -32,30 +33,52 @@ if TYPE_CHECKING:
     from si_bot.framework.router import CommandMeta
 
 
+def _hex_to_rgb(color_hex: str, default: tuple[int, int, int] = CYAN) -> tuple[int, int, int]:
+    s = color_hex.strip().lstrip("#")
+    if len(s) == 6:
+        try:
+            return (int(s[0:2], 16), int(s[2:4], 16), int(s[4:6], 16))
+        except ValueError:
+            return default
+    return default
+
+
 def render_help_card(sections: dict[str, list[CommandMeta]]) -> bytes:
-    """Render all bot commands grouped by module category."""
-    width = 920
-    total_rows = sum(len(cmds) for cmds in sections.values()) + len(sections) * 2
-    height = max(560, 160 + total_rows * 34)
+    """Render all bot commands in a crisp 2-column layout."""
+    width = 1120
+    cats = list(sections.items())
+    col_heights = [0, 0]
+    col_items: list[list[tuple[str, list[CommandMeta]]]] = [[], []]
+    for cat, cmds in cats:
+        target_col = 0 if col_heights[0] <= col_heights[1] else 1
+        box_h = 46 + len(cmds) * 30 + 12
+        col_items[target_col].append((cat, cmds))
+        col_heights[target_col] += box_h + 14
+
+    height = max(560, 150 + max(col_heights))
     img, draw = create_canvas(width, height)
-    y = draw_header(draw, width, "终末地协议终端 // 指令总览")
+    y_start = draw_header(draw, width, "终末地协议终端 // 指令总览")
 
-    font_cat = get_font(20)
-    font_cmd = get_font(18)
-    font_desc = get_font(16)
+    col_w = (width - 64) // 2
+    font_cat = get_font(19)
+    font_cmd = get_font(16)
+    font_desc = get_font(14)
 
-    for category, cmds in sections.items():
-        box_h = 42 + len(cmds) * 34 + 10
-        draw_panel(draw, (24, y, width - 24, y + box_h), accent=YELLOW)
-        draw.text((40, y + 10), f"[ {category} ]", font=font_cat, fill=YELLOW)
-        cy = y + 44
-        for meta in cmds:
-            draw.text((44, cy), meta.usage, font=font_cmd, fill=CYAN)
-            draw.text((350, cy + 2), meta.summary, font=font_desc, fill=TEXT)
-            cy += 34
-        y += box_h + 14
+    for col_idx in range(2):
+        x0 = 24 + col_idx * (col_w + 16)
+        y = y_start
+        for category, cmds in col_items[col_idx]:
+            box_h = 46 + len(cmds) * 30 + 12
+            draw_panel(draw, (x0, y, x0 + col_w, y + box_h), accent=YELLOW)
+            draw.text((x0 + 16, y + 10), f"[ {category} ]", font=font_cat, fill=YELLOW)
+            cy = y + 42
+            for meta in cmds:
+                draw.text((x0 + 18, cy), meta.usage[:22], font=font_cmd, fill=CYAN)
+                draw.text((x0 + 210, cy + 1), meta.summary[:22], font=font_desc, fill=TEXT)
+                cy += 30
+            y += box_h + 14
 
-    draw_footer(draw, width, height, "提示: 群聊请 @机器人 后发送指令 | 例: @SI-Bot /帮助")
+    draw_footer(draw, width, height, "提示: 群聊请 @机器人 后发送指令 | 发送 /数据更新 同步最新游戏与拼图库")
     return image_to_png_bytes(img)
 
 
@@ -366,3 +389,548 @@ def render_production_card(target_item: str, target_rate: float, plan: dict[str,
 
     draw_footer(draw, width, height, "数据来源: data/recipes.json（可在 NAS 挂载目录自定义扩展）")
     return image_to_png_bytes(img)
+
+
+def render_operator_wiki_card(op: dict[str, Any]) -> bytes:
+    """Render Endfield operator wiki profile card."""
+    width = 860
+    desc_lines = wrap_text(str(op.get("desc") or "暂无干员档案描述。"), max_chars=36)[:5]
+    height = 420 + len(desc_lines) * 28
+    img, draw = create_canvas(width, height)
+    rarity = int(op.get("rarity", 5) or 5)
+    r_color = RARITY_COLORS.get(rarity, CYAN)
+    y = draw_header(draw, width, f"干员档案 // {op.get('name', '未知干员')} ({op.get('eng_name', '')})")
+
+    draw_panel(draw, (24, y, width - 24, y + 94), accent=r_color)
+    draw.text((44, y + 14), f"{'★' * min(rarity, 6)}  {op.get('profession', '-')} · {op.get('weapon_type', '-')}", font=get_font(22), fill=r_color)
+    tags = " / ".join(op.get("tags") or []) or "通用定位"
+    draw.text((44, y + 50), f"所属: {op.get('department', '-')}   |   标签: {tags}", font=get_font(17), fill=TEXT)
+    y += 110
+
+    stats = [
+        ("基础生命", str(op.get("base_hp", "-")), GREEN),
+        ("基础攻击", str(op.get("base_atk", "-")), ORANGE),
+        ("基础防御", str(op.get("base_def", "-")), CYAN),
+    ]
+    cw = (width - 80) // 3
+    for idx, (lbl, val, col) in enumerate(stats):
+        x0 = 24 + idx * (cw + 16)
+        draw_panel(draw, (x0, y, x0 + cw, y + 76), accent=col)
+        draw.text((x0 + 18, y + 12), lbl, font=get_font(15), fill=MUTED)
+        draw.text((x0 + 18, y + 36), val, font=get_font(24), fill=col)
+    y += 94
+
+    desc_h = 56 + len(desc_lines) * 28
+    draw_panel(draw, (24, y, width - 24, y + desc_h), accent=YELLOW)
+    draw.text((42, y + 12), "干员简述", font=get_font(18), fill=YELLOW)
+    dy = y + 44
+    for line in desc_lines:
+        draw.text((42, dy), line, font=get_font(17), fill=TEXT)
+        dy += 28
+
+    draw_footer(draw, width, height, f"ID: {op.get('id', '')} // 数据源: EndfieldData")
+    return image_to_png_bytes(img)
+
+
+def render_weapon_card(weapon: dict[str, Any], essence_info: dict[str, Any] | None = None) -> bytes:
+    """Render weapon detail & recommended essence farming zones card."""
+    width = 860
+    desc_lines = wrap_text(str(weapon.get("desc") or "暂无武器描述。"), max_chars=36)[:4]
+    zones = (essence_info or {}).get("zones") or []
+    height = 380 + len(desc_lines) * 26 + max(1, len(zones)) * 54
+    img, draw = create_canvas(width, height)
+    rarity = int(weapon.get("rarity", 5) or 5)
+    r_color = RARITY_COLORS.get(rarity, CYAN)
+    y = draw_header(draw, width, f"武器档案 // {weapon.get('name', '未知武器')}")
+
+    draw_panel(draw, (24, y, width - 24, y + 86), accent=r_color)
+    draw.text((44, y + 14), f"{'★' * min(rarity, 6)}  {weapon.get('weapon_type', '-')}  |  最大等级 Lv.{weapon.get('max_lv', 90)}", font=get_font(21), fill=r_color)
+    tag_names = " + ".join(t["name"] for t in ((essence_info or {}).get("tags") or [])) or "暂无基质词条数据"
+    draw.text((44, y + 48), f"适配基质词条：{tag_names}", font=get_font(17), fill=YELLOW)
+    y += 102
+
+    desc_h = 50 + len(desc_lines) * 26
+    draw_panel(draw, (24, y, width - 24, y + desc_h), accent=CYAN)
+    draw.text((42, y + 10), "武器说明", font=get_font(17), fill=CYAN)
+    dy = y + 38
+    for line in desc_lines:
+        draw.text((42, dy), line, font=get_font(16), fill=TEXT)
+        dy += 26
+    y += desc_h + 16
+
+    zone_h = 52 + max(1, len(zones)) * 52
+    draw_panel(draw, (24, y, width - 24, y + zone_h), accent=GREEN)
+    draw.text((42, y + 12), "推荐基质刷取点（含同副产物武器）", font=get_font(18), fill=GREEN)
+    zy = y + 44
+    if not zones:
+        draw.text((42, zy), "暂无匹配的能量淤积点记录", font=get_font(16), fill=MUTED)
+    else:
+        for z in zones[:5]:
+            co = "、".join(z.get("co_weapons") or []) or "无其他同区武器"
+            draw.text((42, zy), f"• {z['zone_name']}", font=get_font(17), fill=YELLOW)
+            draw.text((42, zy + 22), f"  可顺带刷取: {co[:42]}", font=get_font(14), fill=MUTED)
+            zy += 50
+
+    draw_footer(draw, width, height, f"ID: {weapon.get('id', '')} // 发送 /基质查询 {weapon.get('name', '')} 查看详情")
+    return image_to_png_bytes(img)
+
+
+def render_equip_card(suit: dict[str, Any]) -> bytes:
+    """Render equipment suit bonus & pieces card."""
+    width = 840
+    pieces: list[str] = suit.get("pieces") or []
+    bonus_lines = wrap_text(str(suit.get("bonus_desc") or "暂无套装效果说明。"), max_chars=36)[:5]
+    height = 300 + max(1, len(pieces)) * 32 + len(bonus_lines) * 28
+    img, draw = create_canvas(width, height)
+    y = draw_header(draw, width, f"装备套装 // {suit.get('name', '未知套装')}")
+
+    bonus_h = 54 + len(bonus_lines) * 28
+    draw_panel(draw, (24, y, width - 24, y + bonus_h), accent=YELLOW)
+    draw.text((42, y + 12), "套装效果", font=get_font(18), fill=YELLOW)
+    by = y + 44
+    for line in bonus_lines:
+        draw.text((42, by), line, font=get_font(17), fill=TEXT)
+        by += 28
+    y += bonus_h + 16
+
+    piece_h = 54 + max(1, len(pieces)) * 32
+    draw_panel(draw, (24, y, width - 24, y + piece_h), accent=CYAN)
+    draw.text((42, y + 12), "包含部位", font=get_font(18), fill=CYAN)
+    py = y + 44
+    if not pieces:
+        draw.text((42, py), "暂无部位列表", font=get_font(16), fill=MUTED)
+    else:
+        for p in pieces:
+            draw.text((42, py), f"• {p}", font=get_font(17), fill=TEXT)
+            py += 32
+
+    draw_footer(draw, width, height, f"套装 ID: {suit.get('id', '')}")
+    return image_to_png_bytes(img)
+
+
+def render_item_card(item: dict[str, Any], recipe: dict[str, Any] | None = None) -> bytes:
+    """Render item lookup & optional crafting recipe card."""
+    width = 840
+    desc_lines = wrap_text(str(item.get("desc") or "暂无物品描述。"), max_chars=36)[:5]
+    height = 340 + len(desc_lines) * 28 + (90 if recipe else 0)
+    img, draw = create_canvas(width, height)
+    rarity = int(item.get("rarity", 2) or 2)
+    r_color = RARITY_COLORS.get(rarity, CYAN)
+    y = draw_header(draw, width, f"物品档案 // {item.get('name', '未知物品')}")
+
+    draw_panel(draw, (24, y, width - 24, y + 66), accent=r_color)
+    draw.text((42, y + 20), f"类型: {item.get('item_type', '道具')}   |   稀有度: {'★' * min(rarity, 6)}", font=get_font(19), fill=r_color)
+    y += 82
+
+    desc_h = 54 + len(desc_lines) * 28
+    draw_panel(draw, (24, y, width - 24, y + desc_h), accent=YELLOW)
+    draw.text((42, y + 12), "物品说明", font=get_font(18), fill=YELLOW)
+    dy = y + 44
+    for line in desc_lines:
+        draw.text((42, dy), line, font=get_font(17), fill=TEXT)
+        dy += 28
+    y += desc_h + 16
+
+    if recipe:
+        inputs_str = " + ".join(f"{k}x{v}" for k, v in (recipe.get("inputs") or {}).items())
+        draw_panel(draw, (24, y, width - 24, y + 78), accent=GREEN)
+        draw.text((42, y + 12), f"关联配方 ({recipe.get('machine', '制造机')} · {recipe.get('time_sec', 2)}s)", font=get_font(17), fill=GREEN)
+        draw.text((42, y + 42), f"{inputs_str} -> {recipe['output']}x{recipe.get('output_qty', 1)}"[:56], font=get_font(16), fill=TEXT)
+
+    draw_footer(draw, width, height, f"ID: {item.get('id', '')}")
+    return image_to_png_bytes(img)
+
+
+def render_essence_card(info: dict[str, Any]) -> bytes:
+    """Render dedicated weapon essence farming points card."""
+    width = 860
+    zones: list[dict[str, Any]] = info.get("zones") or []
+    height = 290 + max(1, len(zones)) * 62
+    img, draw = create_canvas(width, height)
+    y = draw_header(draw, width, f"基质刷取指南 // {info.get('query', '')}")
+
+    tag_names = " + ".join(t["name"] for t in (info.get("tags") or []))
+    draw_panel(draw, (24, y, width - 24, y + 66), accent=YELLOW)
+    draw.text((42, y + 20), f"目标词条组合：{tag_names}", font=get_font(19), fill=YELLOW)
+    y += 84
+
+    box_h = 54 + max(1, len(zones)) * 60
+    draw_panel(draw, (24, y, width - 24, y + box_h), accent=GREEN)
+    draw.text((42, y + 12), f"匹配淤积点（共 {len(zones)} 处）", font=get_font(18), fill=GREEN)
+    zy = y + 44
+    if not zones:
+        draw.text((42, zy + 8), "未找到同时包含全部目标词条的淤积点，请尝试只查核心词条或同步最新数据。", font=get_font(16), fill=MUTED)
+    else:
+        for z in zones[:6]:
+            co = "、".join(z.get("co_weapons") or []) or "无"
+            draw.text((42, zy), f"▶ {z['zone_name']}", font=get_font(18), fill=CYAN)
+            draw.text((42, zy + 25), f"  同区可刷副产物武器: {co[:46]}", font=get_font(15), fill=TEXT)
+            zy += 58
+
+    draw_footer(draw, width, height, "数据来源: EndfieldData GemTagKeyToWeapon & WorldEnergyPointGroup")
+    return image_to_png_bytes(img)
+
+
+def render_puzzle_card(puzzle_name: str, solution: dict[str, Any]) -> bytes:
+    """Render Endfield circuit-repair puzzle solution grid and piece legend."""
+    n = int(solution.get("n", 3))
+    m = int(solution.get("m", 3))
+    grid: list[list[int]] = solution.get("grid") or []
+    placements: list[dict[str, Any]] = solution.get("placements") or []
+    row1: list[int] = solution.get("row1") or []
+    col1: list[int] = solution.get("col1") or []
+
+    cell = 66 if max(n, m) <= 5 else 54
+    grid_w = m * cell
+    grid_h = n * cell
+    legend_h = max(140, 56 + len(placements) * 28)
+    width = max(760, grid_w + 380)
+    height = max(210 + grid_h + 70, 170 + legend_h + 70)
+
+    img, draw = create_canvas(width, height)
+    y = draw_header(draw, width, f"电路修复拼图解答 // {puzzle_name}")
+
+    gx0 = 54
+    gy0 = y + 40
+    # Draw col targets on top
+    for c in range(m):
+        val = str(col1[c]) if c < len(col1) else ""
+        draw.text((gx0 + c * cell + cell // 2 - 6, gy0 - 28), val, font=get_font(18), fill=YELLOW)
+    # Draw row targets on left
+    for r in range(n):
+        val = str(row1[r]) if r < len(row1) else ""
+        draw.text((gx0 - 28, gy0 + r * cell + cell // 2 - 10), val, font=get_font(18), fill=YELLOW)
+
+    color_map = {int(p["index"]): _hex_to_rgb(str(p.get("color", "#38bdf8"))) for p in placements}
+    for r in range(n):
+        for c in range(m):
+            val = grid[r][c] if r < len(grid) and c < len(grid[r]) else 0
+            x0 = gx0 + c * cell
+            y0 = gy0 + r * cell
+            if val == -1:
+                fill = (55, 28, 32)
+                txt = "X"
+                txt_col = RED
+            elif val == 0:
+                fill = PANEL
+                txt = ""
+                txt_col = MUTED
+            else:
+                fill = color_map.get(val, CYAN)
+                txt = str(val)
+                txt_col = (15, 18, 24)
+            draw.rectangle([(x0, y0), (x0 + cell - 2, y0 + cell - 2)], fill=fill, outline=BORDER, width=2)
+            if txt:
+                draw.text((x0 + cell // 2 - 7, y0 + cell // 2 - 11), txt, font=get_font(20), fill=txt_col)
+
+    # Legend panel on right
+    lx0 = gx0 + grid_w + 36
+    draw_panel(draw, (lx0, y + 10, width - 24, y + 10 + legend_h), accent=CYAN)
+    draw.text((lx0 + 16, y + 22), f"组件摆法 ({n}x{m})", font=get_font(18), fill=CYAN)
+    ly = y + 54
+    for p in placements:
+        rgb = _hex_to_rgb(str(p.get("color", "#38bdf8")))
+        draw.rectangle([(lx0 + 18, ly + 4), (lx0 + 36, ly + 22)], fill=rgb)
+        tag = f"T{p.get('type', 1)}"
+        draw.text((lx0 + 46, ly + 1), f"#{p['index']} [{tag}] {p['name']}", font=get_font(16), fill=TEXT)
+        ly += 28
+
+    draw_footer(draw, width, height, "数字编号对应同一块拼图组件，X 为禁用/障碍格；算法兼容 EFSIM")
+    return image_to_png_bytes(img)
+
+
+def render_spaceship_card(nickname: str, spaceship: dict[str, Any]) -> bytes:
+    """Render Dijiang spaceship rooms and stationed staff card."""
+    width = 860
+    rooms: list[dict[str, Any]] = spaceship.get("rooms") or []
+    height = max(340, 230 + max(1, len(rooms)) * 48)
+    img, draw = create_canvas(width, height)
+    y = draw_header(draw, width, f"帝江号建设情报 // {nickname}")
+
+    draw_panel(draw, (24, y, width - 24, y + 72), accent=YELLOW)
+    draw.text(
+        (42, y + 22),
+        f"总控中枢 Lv.{spaceship.get('control_level', 1)}   |   舱室数: {len(rooms)}   |   驻守干员: {spaceship.get('total_staff', 0)}",
+        font=get_font(19),
+        fill=YELLOW,
+    )
+    y += 90
+
+    box_h = 54 + max(1, len(rooms)) * 46
+    draw_panel(draw, (24, y, width - 24, y + box_h), accent=CYAN)
+    draw.text((42, y + 12), "舱室运转详情", font=get_font(18), fill=CYAN)
+    ry = y + 44
+    if not rooms:
+        draw.text((42, ry + 4), f"概览状态：{spaceship.get('summary', '暂无详细舱室数据')}", font=get_font(17), fill=MUTED)
+    else:
+        for rm in rooms[:10]:
+            row_bg = PANEL_ALT if (rooms.index(rm) % 2 == 0) else PANEL
+            draw.rectangle([(30, ry), (width - 30, ry + 40)], fill=row_bg)
+            draw.text((44, ry + 9), f"{rm['name']} (Lv.{rm['level']})", font=get_font(17), fill=TEXT)
+            draw.text((380, ry + 10), f"驻守: {rm['staff_count']} 人", font=get_font(16), fill=CYAN)
+            draw.text((620, ry + 10), str(rm.get("status", "运转中")), font=get_font(16), fill=GREEN)
+            ry += 44
+
+    draw_footer(draw, width, height)
+    return image_to_png_bytes(img)
+
+
+def render_domain_card(nickname: str, domains: list[dict[str, Any]]) -> bytes:
+    """Render regional domain development card."""
+    width = 860
+    height = max(320, 210 + max(1, len(domains)) * 64)
+    img, draw = create_canvas(width, height)
+    y = draw_header(draw, width, f"地区建设情报 // {nickname}")
+
+    if not domains:
+        draw_panel(draw, (24, y, width - 24, y + 110), accent=CYAN)
+        draw.text((42, y + 40), "暂无地区建设数据（请确认游戏账号已在森空岛同步地区进度）", font=get_font(18), fill=MUTED)
+        draw_footer(draw, width, height)
+        return image_to_png_bytes(img)
+
+    for dm in domains[:8]:
+        draw_panel(draw, (24, y, width - 24, y + 54), accent=YELLOW)
+        draw.text((42, y + 15), f"{dm['name']}  (Lv.{dm['level']})", font=get_font(19), fill=YELLOW)
+        draw.text((340, y + 16), f"调度等级 Lv.{dm['depot_level']}", font=get_font(17), fill=CYAN)
+        draw.text((570, y + 16), f"探索/节点: {dm['exploration']} / {dm['nodes_progress']}", font=get_font(16), fill=TEXT)
+        y += 64
+
+    draw_footer(draw, width, height)
+    return image_to_png_bytes(img)
+
+
+def render_monument_card(nickname: str, monuments: list[dict[str, Any]]) -> bytes:
+    """Render Shadow Monument (影拓丰碑) records card."""
+    width = 860
+    height = max(320, 210 + max(1, len(monuments)) * 56)
+    img, draw = create_canvas(width, height)
+    y = draw_header(draw, width, f"影拓丰碑通关记录 // {nickname}")
+
+    if not monuments:
+        draw_panel(draw, (24, y, width - 24, y + 110), accent=ORANGE)
+        draw.text((42, y + 40), "暂无影拓丰碑通关记录，快去挑战吧！", font=get_font(18), fill=MUTED)
+        draw_footer(draw, width, height)
+        return image_to_png_bytes(img)
+
+    for mn in monuments[:10]:
+        st_color = GREEN if mn.get("cleared") else MUTED
+        draw_panel(draw, (24, y, width - 24, y + 46), accent=st_color)
+        draw.text((42, y + 12), f"{mn['name']} · {mn['stage']}", font=get_font(18), fill=TEXT)
+        draw.text((460, y + 12), f"评分: {mn['score']}  ★{mn['stars']}", font=get_font(17), fill=YELLOW)
+        draw.text((700, y + 12), "已通关" if mn.get("cleared") else "未通关", font=get_font(17), fill=st_color)
+        y += 54
+
+    draw_footer(draw, width, height)
+    return image_to_png_bytes(img)
+
+
+def render_crisis_card(nickname: str, crisis: list[dict[str, Any]]) -> bytes:
+    """Render Contingency Contract (危机合约) records card."""
+    width = 860
+    height = max(320, 210 + max(1, len(crisis)) * 78)
+    img, draw = create_canvas(width, height)
+    y = draw_header(draw, width, f"危机合约挑战记录 // {nickname}")
+
+    if not crisis:
+        draw_panel(draw, (24, y, width - 24, y + 110), accent=RED)
+        draw.text((42, y + 40), "暂无危机合约记录（可能当前尚未开启合约赛季或未挑战）", font=get_font(18), fill=MUTED)
+        draw_footer(draw, width, height)
+        return image_to_png_bytes(img)
+
+    for cc in crisis[:6]:
+        draw_panel(draw, (24, y, width - 24, y + 66), accent=RED)
+        draw.text((42, y + 10), f"{cc['season_name']}   [{cc['rank']}]", font=get_font(20), fill=YELLOW)
+        draw.text(
+            (42, y + 38),
+            f"最高分: {cc['max_score']}   |   指标数: {cc['tags_count']}   |   任务: {cc['tasks_done']}/{cc['tasks_total']}",
+            font=get_font(16),
+            fill=TEXT,
+        )
+        y += 76
+
+    draw_footer(draw, width, height)
+    return image_to_png_bytes(img)
+
+
+def render_calendar_card(events: list[dict[str, Any]]) -> bytes:
+    """Render Endfield active/upcoming event calendar card."""
+    width = 880
+    height = max(340, 200 + max(1, len(events)) * 86)
+    img, draw = create_canvas(width, height)
+    y = draw_header(draw, width, "终末地活动日历 // EVENT CALENDAR")
+
+    if not events:
+        draw_panel(draw, (24, y, width - 24, y + 100), accent=CYAN)
+        draw.text((42, y + 36), "暂无活动日程数据", font=get_font(18), fill=MUTED)
+        draw_footer(draw, width, height)
+        return image_to_png_bytes(img)
+
+    for ev in events[:8]:
+        status = str(ev.get("status", "进行中"))
+        col = GREEN if status == "进行中" else (YELLOW if status == "即将开启" else MUTED)
+        draw_panel(draw, (24, y, width - 24, y + 74), accent=col)
+        draw.text((42, y + 10), f"[{ev.get('category', '活动')}] {ev['name']}", font=get_font(19), fill=TEXT)
+        draw.text((width - 210, y + 10), f"{status} · {ev.get('days_left', '')}", font=get_font(17), fill=col)
+        draw.text((42, y + 38), f"{ev.get('start_date', '')} ~ {ev.get('end_date', '')}  {ev.get('note', '')[:30]}", font=get_font(14), fill=MUTED)
+        draw_progress_bar(draw, (42, y + 60, width - 42, y + 68), float(ev.get("progress", 0.5)), bar_color=col)
+        y += 84
+
+    draw_footer(draw, width, height)
+    return image_to_png_bytes(img)
+
+
+def render_announcement_card(items: list[dict[str, Any]], detail: dict[str, Any] | None = None) -> bytes:
+    """Render official Endfield announcements list or single detail card."""
+    width = 880
+    if detail is not None:
+        lines = wrap_text(str(detail.get("content") or detail.get("summary") or ""), max_chars=40)[:18]
+        height = max(380, 220 + len(lines) * 26)
+        img, draw = create_canvas(width, height)
+        y = draw_header(draw, width, f"官方公告详情 // {detail.get('category', '公告')}")
+        draw_panel(draw, (24, y, width - 24, height - 54), accent=YELLOW)
+        draw.text((42, y + 14), str(detail.get("title", ""))[:36], font=get_font(20), fill=YELLOW)
+        draw.text((42, y + 44), f"发布时间: {detail.get('published_at', '近期')}", font=get_font(14), fill=MUTED)
+        ty = y + 74
+        for line in lines:
+            draw.text((42, ty), line, font=get_font(16), fill=TEXT)
+            ty += 26
+        draw_footer(draw, width, height)
+        return image_to_png_bytes(img)
+
+    shown = items[:8]
+    height = max(340, 200 + max(1, len(shown)) * 62)
+    img, draw = create_canvas(width, height)
+    y = draw_header(draw, width, "终末地官方公告列表 // BULLETINS")
+    if not shown:
+        draw_panel(draw, (24, y, width - 24, y + 100), accent=CYAN)
+        draw.text((42, y + 38), "暂无官方公告", font=get_font(18), fill=MUTED)
+        draw_footer(draw, width, height)
+        return image_to_png_bytes(img)
+
+    for it in shown:
+        draw_panel(draw, (24, y, width - 24, y + 52), accent=CYAN)
+        draw.text((42, y + 10), f"#{it['index']} [{it['category']}] {it['title'][:32]}", font=get_font(17), fill=TEXT)
+        draw.text((width - 170, y + 12), str(it.get("published_at", "")), font=get_font(14), fill=MUTED)
+        y += 60
+
+    draw_footer(draw, width, height, "发送 /公告查询 <序号> 可查看指定公告完整内容")
+    return image_to_png_bytes(img)
+
+
+def render_global_gacha_card(stats: dict[str, Any]) -> bytes:
+    """Render anonymized global bot-wide headhunting analytics card."""
+    width = 860
+    top_six: list[dict[str, Any]] = stats.get("top_six") or []
+    height = max(400, 290 + max(1, len(top_six)) * 34)
+    img, draw = create_canvas(width, height)
+    y = draw_header(draw, width, "协议终端全服寻访分析 // GLOBAL STATS")
+
+    metrics = [
+        ("统计玩家数", f"{stats.get('users', 0)} 人", CYAN),
+        ("全服总抽数", f"{stats.get('total', 0)} 抽", TEXT),
+        ("全服六星数", f"{stats.get('six_count', 0)} 金", ORANGE),
+        ("六星出率", f"{stats.get('six_rate', 0.0):.2f}%", YELLOW),
+        ("平均出金", f"{stats.get('avg_six', 0.0):.1f} 抽" if stats.get("six_count") else "-", GREEN),
+    ]
+    cw = (width - 48 - 4 * 12) // 5
+    for idx, (lbl, val, col) in enumerate(metrics):
+        x0 = 24 + idx * (cw + 12)
+        draw_panel(draw, (x0, y, x0 + cw, y + 84), accent=col)
+        draw.text((x0 + 12, y + 12), lbl, font=get_font(14), fill=MUTED)
+        draw.text((x0 + 12, y + 40), val[:11], font=get_font(21), fill=col)
+    y += 102
+
+    box_h = 56 + max(1, len(top_six)) * 34
+    draw_panel(draw, (24, y, width - 24, y + box_h), accent=ORANGE)
+    draw.text((42, y + 12), "全服热门六星出货统计", font=get_font(18), fill=ORANGE)
+    ty = y + 44
+    if not top_six:
+        draw.text((42, ty), "暂无全服抽卡数据，欢迎大家使用 /抽卡同步 贡献样本！", font=get_font(16), fill=MUTED)
+    else:
+        max_cnt = max(int(t["count"]) for t in top_six)
+        for row in top_six:
+            cnt = int(row["count"])
+            draw.text((42, ty), str(row["char_name"])[:14], font=get_font(17), fill=TEXT)
+            draw_progress_bar(draw, (280, ty + 4, 720, ty + 22), cnt / max(max_cnt, 1), bar_color=ORANGE)
+            draw.text((738, ty), f"{cnt} 次", font=get_font(17), fill=YELLOW)
+            ty += 34
+
+    draw_footer(draw, width, height, "数据来源于所有已使用 /抽卡同步 的匿名汇总记录")
+    return image_to_png_bytes(img)
+
+
+def render_gacha_sim_card(nickname: str, results: list[dict[str, Any]], state: dict[str, int]) -> bytes:
+    """Render simulated headhunting 1-pull / 10-pull result card."""
+    width = 860
+    height = max(420, 280 + max(1, len(results)) * 34)
+    img, draw = create_canvas(width, height)
+    y = draw_header(draw, width, f"模拟特许寻访结果 // {nickname}")
+
+    draw_panel(draw, (24, y, width - 24, y + 66), accent=YELLOW)
+    up_status = "已出当期UP" if state.get("got_up") else f"120大保底计数 {state.get('up_counter', 0)}/120"
+    draw.text(
+        (42, y + 20),
+        f"当前80小保底: {state.get('pity_6', 0)}/80   |   {up_status}   |   累计模拟 {state.get('total_pulls', 0)} 抽",
+        font=get_font(17),
+        fill=YELLOW,
+    )
+    y += 82
+
+    box_h = 54 + max(1, len(results)) * 34
+    draw_panel(draw, (24, y, width - 24, y + box_h), accent=CYAN)
+    draw.text((42, y + 12), f"本次寻访 ({len(results)} 抽)", font=get_font(18), fill=CYAN)
+    ry = y + 44
+    for idx, res in enumerate(results, start=1):
+        rarity = int(res.get("rarity", 4))
+        col = RARITY_COLORS.get(rarity, TEXT)
+        tag = " [UP!]" if res.get("is_up") else (f" ({res['cost']}抽出)" if rarity == 6 else "")
+        draw.text((44, ry), f"#{idx:02d}  {'★' * rarity}  {res['name']}{tag}", font=get_font(18), fill=col)
+        ry += 34
+
+    draw_footer(draw, width, height, "概率规则: 0.8%基础 · 66抽起递增 · 80抽硬保底 · 120抽必出当期UP")
+    return image_to_png_bytes(img)
+
+
+def render_group_admin_card(
+    group_openid: str,
+    settings: dict[str, Any],
+    all_categories: list[str],
+) -> bytes:
+    """Render per-group module toggle & admin status card."""
+    width = 860
+    disabled = set(settings.get("disabled_categories") or [])
+    admins = settings.get("admin_openids") or []
+    height = max(380, 260 + len(all_categories) * 40)
+    img, draw = create_canvas(width, height)
+    y = draw_header(draw, width, f"本群终端管理面板 // {group_openid[:12]}")
+
+    draw_panel(draw, (24, y, width - 24, y + 72), accent=CYAN)
+    sub_str = "已开启" if settings.get("subscribe_news") else "未开启"
+    draw.text(
+        (42, y + 14),
+        f"公告订阅: {sub_str}   |   本群管理员数: {len(admins)}",
+        font=get_font(18),
+        fill=CYAN,
+    )
+    draw.text(
+        (42, y + 42),
+        "切换命令: /群管理 功能 <分类> <开|关>   |   /群管理 公告订阅 <开|关>",
+        font=get_font(15),
+        fill=MUTED,
+    )
+    y += 88
+
+    box_h = 54 + len(all_categories) * 38
+    draw_panel(draw, (24, y, width - 24, y + box_h), accent=YELLOW)
+    draw.text((42, y + 12), "功能模块开关状态", font=get_font(18), fill=YELLOW)
+    cy = y + 44
+    for cat in all_categories:
+        enabled = cat not in disabled
+        col = GREEN if enabled else RED
+        draw.text((44, cy), f"• {cat}", font=get_font(18), fill=TEXT)
+        draw.text((340, cy), "已启用" if enabled else "已关闭", font=get_font(18), fill=col)
+        cy += 38
+
+    draw_footer(draw, width, height, "提示: 管理员可通过 /群管理 添加管理 <openid> 授权他人")
+    return image_to_png_bytes(img)
+

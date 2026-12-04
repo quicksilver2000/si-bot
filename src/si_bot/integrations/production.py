@@ -42,6 +42,22 @@ class ProductionPlanner:
             for alias in r.get("aliases") or []:
                 self.aliases[str(alias).lower()] = out_name
 
+    def merge_recipes(self, extra_data: dict[str, Any] | None) -> int:
+        """Merge additional recipes (e.g., synced from EndfieldData) without overwriting local ones."""
+        if not extra_data:
+            return 0
+        added = 0
+        for r in extra_data.get("recipes") or []:
+            out_name = str(r.get("output") or "").strip()
+            if not out_name or out_name in self.recipes:
+                continue
+            self.recipes[out_name] = r
+            self.aliases[out_name.lower()] = out_name
+            for alias in r.get("aliases") or []:
+                self.aliases.setdefault(str(alias).lower(), out_name)
+            added += 1
+        return added
+
     def resolve_item(self, query: str) -> str | None:
         """Resolve exact name, alias, or substring match."""
         q = query.strip().lower()

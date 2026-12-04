@@ -1,0 +1,56 @@
+{
+  "pieces": {
+    "12rectangle": {"name": "1*2 长方形", "shape": [[0, 0], [0, 1]], "color": "#4a90e2"},
+    "13rectangle": {"name": "1*3 长方形", "shape": [[0, 0], [0, 1], [0, 2]], "color": "#c789be"},
+    "14rectangle": {"name": "1*4 长方形", "shape": [[0, 0], [0, 1], [0, 2], [0, 3]], "color": "#94a3b8"},
+    "22lshape": {"name": "2*2 L形", "shape": [[0, 0], [0, 1], [1, 0]], "color": "#ff6b6b"},
+    "22square": {"name": "2*2 正方形", "shape": [[0, 0], [1, 0], [0, 1], [1, 1]], "color": "#f5a623"},
+    "23invlshape": {"name": "2*3 反L形", "shape": [[0, 0], [0, 1], [0, 2], [1, 2]], "color": "#fb7185"},
+    "23lshape": {"name": "2*3 正L形", "shape": [[0, 0], [0, 1], [0, 2], [1, 0]], "color": "#38bdf8"},
+    "23tshape": {"name": "2*3 T形", "shape": [[0, 0], [0, 1], [0, 2], [1, 1]], "color": "#a855f7"},
+    "23zshape": {"name": "2*3 Z形", "shape": [[0, 0], [0, 1], [1, 1], [1, 2]], "color": "#22c55e"},
+    "23invzshape": {"name": "2*3 反Z形", "shape": [[0, 1], [0, 2], [1, 0], [1, 1]], "color": "#10b981"},
+    "33tshape": {"name": "3*3 T形", "shape": [[0, 0], [0, 1], [0, 2], [1, 1], [2, 1]], "color": "#f4d03f"},
+    "33ushape": {"name": "3*3 U形", "shape": [[0, 0], [0, 2], [1, 0], [1, 1], [1, 2]], "color": "#ec4899"},
+    "33cross": {"name": "3*3 十字", "shape": [[0, 1], [1, 0], [1, 1], [1, 2], [2, 1]], "color": "#14b8a6"},
+    "34strsp": {"name": "3*4 旋转", "shape": [[0, 1], [1, 0], [1, 1], [2, 1], [2, 2], [3, 1]], "color": "#6366f1"},
+    "34tplus": {"name": "3*4 T形+", "shape": [[0, 0], [1, 0], [1, 1], [1, 2], [2, 1], [3, 1]], "color": "#eab308"},
+    "44ruoshape": {"name": "4*4 缺角O形", "shape": [[0, 0], [1, 0], [2, 0], [3, 0], [0, 1], [3, 1], [0, 2], [0, 3], [1, 3]], "color": "#3cdf64"}
+  },
+  "presets": {
+    "V4_BOT_0001-1": {
+      "name": "V40001-1",
+      "n": 3,
+      "m": 3,
+      "isType2Activated": false,
+      "target": {"row": [2, 2, 2], "col": [3, 3, 0], "row2": [0, 0, 0], "col2": [0, 0, 0]},
+      "gridCell": [],
+      "component": [{"id": "22lshape", "count": 2, "count2": 0}]
+    },
+    "V4_BOT_0002-1": {
+      "name": "V40002-1",
+      "n": 4,
+      "m": 4,
+      "isType2Activated": false,
+      "target": {"row": [2, 4, 3, 1], "col": [4, 3, 2, 1], "row2": [0, 0, 0, 0], "col2": [0, 0, 0, 0]},
+      "gridCell": [[0, 3]],
+      "component": [
+        {"id": "22square", "count": 1, "count2": 0},
+        {"id": "23lshape", "count": 1, "count2": 0},
+        {"id": "12rectangle", "count": 1, "count2": 0}
+      ]
+    },
+    "WL_BOT_0001": {
+      "name": "WL0001",
+      "n": 4,
+      "m": 4,
+      "isType2Activated": false,
+      "target": {"row": [2, 4, 2, 0], "col": [3, 1, 2, 2], "row2": [0, 0, 0, 0], "col2": [0, 0, 0, 0]},
+      "gridCell": [[3, 0], [3, 3]],
+      "component": [
+        {"id": "23tshape", "count": 1, "count2": 0},
+        {"id": "23zshape", "count": 1, "count2": 0}
+      ]
+    }
+  }
+}

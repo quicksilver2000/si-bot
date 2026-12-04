@@ -8,15 +8,30 @@ from PIL import Image
 
 from si_bot.framework.router import CommandMeta
 from si_bot.render import (
+    render_announcement_card,
+    render_calendar_card,
+    render_crisis_card,
+    render_domain_card,
+    render_equip_card,
+    render_essence_card,
     render_gacha_card,
+    render_gacha_sim_card,
+    render_global_gacha_card,
+    render_group_admin_card,
     render_help_card,
+    render_item_card,
     render_leaderboard_card,
     render_market_card,
+    render_monument_card,
     render_note_card,
+    render_operator_wiki_card,
     render_production_card,
     render_profile_card,
+    render_puzzle_card,
     render_qr_card,
+    render_spaceship_card,
     render_status_card,
+    render_weapon_card,
 )
 
 
@@ -97,4 +112,91 @@ def test_all_card_renderers_produce_valid_png() -> None:
                 "tree_lines": ["初级源石电池: 6.00/min (封装机 x1.00)"],
             },
         )
+    )
+
+
+def test_extended_card_renderers_produce_valid_png() -> None:
+    _assert_valid_png(
+        render_operator_wiki_card(
+            {
+                "id": "chr_0005",
+                "name": "莱万汀",
+                "eng_name": "Laevatain",
+                "rarity": 6,
+                "profession": "突击",
+                "weapon_type": "单手剑",
+                "department": "终末地工业",
+                "base_hp": 490,
+                "base_atk": 38,
+                "base_def": 9,
+                "tags": ["灼热", "爆发"],
+                "desc": "高爆发灼热主力干员。",
+            }
+        )
+    )
+    _assert_valid_png(
+        render_weapon_card(
+            {"id": "wpn_1", "name": "宏愿", "rarity": 6, "weapon_type": "单手剑", "max_lv": 90, "desc": "强力单手剑"},
+            {"tags": [{"name": "力量提升"}], "zones": [{"zone_name": "枢纽区", "co_weapons": ["赤缨"]}]},
+        )
+    )
+    _assert_valid_png(
+        render_equip_card({"id": "suit_1", "name": "炽焰熔炉套装", "pieces": ["护甲", "护手"], "bonus_desc": "灼热增伤"})
+    )
+    _assert_valid_png(
+        render_item_card(
+            {"id": "it_1", "name": "初级源石电池", "rarity": 3, "item_type": "供能", "desc": "供能用电池"},
+            {"output": "初级源石电池", "output_qty": 1, "time_sec": 10, "machine": "封装机", "inputs": {"紫晶零件": 5}},
+        )
+    )
+    _assert_valid_png(
+        render_essence_card(
+            {"query": "宏愿", "tags": [{"name": "力量"}, {"name": "攻击"}], "zones": [{"zone_name": "枢纽区", "co_weapons": ["赤缨"]}]}
+        )
+    )
+    _assert_valid_png(
+        render_puzzle_card(
+            "V40001-1",
+            {
+                "n": 3,
+                "m": 3,
+                "grid": [[1, 1, 0], [1, 2, 2], [2, 2, 0]],
+                "row1": [2, 2, 2],
+                "col1": [3, 3, 0],
+                "placements": [
+                    {"index": 1, "name": "2*2 L形", "color": "#ff6b6b", "type": 1},
+                    {"index": 2, "name": "2*2 L形", "color": "#38bdf8", "type": 1},
+                ],
+            },
+        )
+    )
+    _assert_valid_png(
+        render_spaceship_card("佩丽卡", {"control_level": 4, "total_staff": 3, "rooms": [{"name": "制造舱", "level": 3, "staff_count": 3, "status": "运转中"}]})
+    )
+    _assert_valid_png(
+        render_domain_card("佩丽卡", [{"name": "四号谷地", "level": 5, "depot_level": 4, "exploration": "90%", "nodes_progress": "18/20"}])
+    )
+    _assert_valid_png(
+        render_monument_card("佩丽卡", [{"name": "影拓丰碑", "stage": "EX-1", "score": 9000, "stars": 3, "cleared": True}])
+    )
+    _assert_valid_png(
+        render_crisis_card("佩丽卡", [{"season_name": "S1", "rank": "SSS", "max_score": 24, "tags_count": 8, "tasks_done": 5, "tasks_total": 5}])
+    )
+    _assert_valid_png(
+        render_calendar_card([{"name": "特许寻访", "category": "卡池", "start_date": "2026-12-01", "end_date": "2026-12-21", "status": "进行中", "days_left": "剩 17 天", "progress": 0.3, "note": "UP"}])
+    )
+    _assert_valid_png(
+        render_announcement_card([{"index": 1, "title": "维护公告", "category": "公告", "published_at": "2026-12-04", "summary": "内容", "content": "详情"}])
+    )
+    _assert_valid_png(
+        render_announcement_card([], detail={"title": "维护公告", "category": "公告", "published_at": "2026-12-04", "content": "详情正文"})
+    )
+    _assert_valid_png(
+        render_global_gacha_card({"users": 10, "total": 1200, "six_count": 24, "six_rate": 2.0, "avg_six": 50.0, "top_six": [{"char_name": "莱万汀", "count": 9}]})
+    )
+    _assert_valid_png(
+        render_gacha_sim_card("佩丽卡", [{"name": "莱万汀(UP)", "rarity": 6, "is_up": True, "cost": 45}], {"pity_6": 0, "up_counter": 45, "got_up": 1, "total_pulls": 45})
+    )
+    _assert_valid_png(
+        render_group_admin_card("GROUP_1", {"subscribe_news": True, "admin_openids": ["U1"], "disabled_categories": ["跑商拼车"]}, ["游戏百科", "跑商拼车"])
     )

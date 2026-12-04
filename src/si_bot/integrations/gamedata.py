@@ -1,0 +1,526 @@
+"""EndfieldData game data loader, GitHub TableCfg compiler, and wiki/essence lookup."""
+
+from __future__ import annotations
+
+import json
+import logging
+from pathlib import Path
+from typing import Any
+
+import aiohttp
+
+logger = logging.getLogger(__name__)
+
+_PROFESSION_MAP = {
+    0: "未知",
+    1: "先锋",
+    2: "近卫",
+    3: "重装",
+    4: "狙击",
+    5: "术师",
+    6: "医疗",
+    7: "辅助",
+    8: "特种",
+    9: "突击",
+}
+
+_WEAPON_TYPE_MAP = {
+    0: "通用",
+    1: "单手剑",
+    2: "施术单元",
+    3: "双手剑",
+    5: "长柄武器",
+    6: "手铳",
+}
+
+
+def _resolve_i18n(val: Any, i18n: dict[str, str], default: str = "") -> str:
+    if isinstance(val, str):
+        return val.strip() or default
+    if isinstance(val, dict):
+        txt = str(val.get("text") or "").strip()
+        if txt:
+            return txt
+        tid = val.get("id")
+        if tid is not None:
+            resolved = i18n.get(str(tid), "").strip()
+            if resolved:
+                return resolved
+    return default
+
+
+def _extract_attr_map(char_entry: dict[str, Any]) -> dict[int, float]:
+    out: dict[int, float] = {}
+    attrs_wrap = char_entry.get("attributes") or []
+    if not attrs_wrap:
+        return out
+    first = attrs_wrap[0] if isinstance(attrs_wrap, list) else {}
+    inner = (first.get("Attribute") or first) if isinstance(first, dict) else {}
+    for row in inner.get("attrs") or []:
+        if isinstance(row, dict) and "attrType" in row:
+            out[int(row["attrType"])] = float(row.get("attrValue", 0) or 0)
+    return out
+
+
+class EndfieldDataStore:
+    """In-memory normalized store backed by cache/gamedata_index.json or seed_gamedata.json."""
+
+    def __init__(self, cache_dir: Path | str, seed_path: Path | str | None = None) -> None:
+        self.cache_dir = Path(cache_dir)
+        self.cache_file = self.cache_dir / "gamedata_index.json"
+        self.seed_path = (
+            Path(seed_path)
+            if seed_path is not None
+            else Path(__file__).resolve().parents[3] / "data" / "seed_gamedata.json"
+        )
+        self.data: dict[str, Any] = {}
+        self.load()
+
+    def load(self) -> None:
+        """Load compiled cache if available, otherwise fall back to bundled seed data."""
+        target = self.cache_file if self.cache_file.is_file() else self.seed_path
+        if target.is_file():
+            self.data = json.loads(target.read_text(encoding="utf-8"))
+        else:
+            self.data = {
+                "version": "empty",
+                "operators": {},
+                "weapons": {},
+                "equip_suits": {},
+                "items": {},
+                "gems": {},
+                "essence_zones": [],
+                "calendar_events": [],
+            }
+
+    @property
+    def version(self) -> str:
+        return str(self.data.get("version", "unknown"))
+
+    def stats(self) -> dict[str, int]:
+        return {
+            "operators": len(self.data.get("operators") or {}),
+            "weapons": len(self.data.get("weapons") or {}),
+            "equip_suits": len(self.data.get("equip_suits") or {}),
+            "items": len(self.data.get("items") or {}),
+            "essence_zones": len(self.data.get("essence_zones") or []),
+            "recipes": len((self.data.get("recipes") or {}).get("recipes") or []),
+        }
+
+    # === Fuzzy Lookups ===
+
+    def _fuzzy_find(
+        self,
+        collection: dict[str, dict[str, Any]],
+        query: str,
+        *,
+        extra_fields: tuple[str, ...] = ("eng_name", "id"),
+    ) -> dict[str, Any] | None:
+        q = query.strip().lower()
+        if not q:
+            return None
+        if q in collection:
+            return collection[q]
+        # Exact name/extra match first
+        for item in collection.values():
+            if str(item.get("name", "")).lower() == q:
+                return item
+            for field in extra_fields:
+                if str(item.get(field, "")).lower() == q:
+                    return item
+        # Substring match
+        for item in collection.values():
+            if q in str(item.get("name", "")).lower():
+                return item
+            for field in extra_fields:
+                if q in str(item.get(field, "")).lower():
+                    return item
+        return None
+
+    def find_operator(self, query: str) -> dict[str, Any] | None:
+        return self._fuzzy_find(self.data.get("operators") or {}, query)
+
+    def find_weapon(self, query: str) -> dict[str, Any] | None:
+        return self._fuzzy_find(self.data.get("weapons") or {}, query)
+
+    def find_equip_suit(self, query: str) -> dict[str, Any] | None:
+        return self._fuzzy_find(self.data.get("equip_suits") or {}, query, extra_fields=("id",))
+
+    def find_item(self, query: str) -> dict[str, Any] | None:
+        return self._fuzzy_find(self.data.get("items") or {}, query, extra_fields=("id",))
+
+    def list_sample_names(self, key: str, limit: int = 8) -> list[str]:
+        coll = self.data.get(key) or {}
+        if isinstance(coll, dict):
+            return [str(v.get("name", k)) for k, v in list(coll.items())[:limit]]
+        return []
+
+    def get_calendar_events(self) -> list[dict[str, Any]]:
+        return list(self.data.get("calendar_events") or [])
+
+    def get_synced_recipes(self) -> dict[str, Any] | None:
+        recipes = self.data.get("recipes")
+        return recipes if isinstance(recipes, dict) else None
+
+    def find_weapon_essence_spots(self, query: str) -> dict[str, Any] | None:
+        """Resolve weapon's 3 essence stats, matching farming zones, and co-farmable weapons."""
+        gems: dict[str, dict[str, Any]] = self.data.get("gems") or {}
+        weapons: dict[str, dict[str, Any]] = self.data.get("weapons") or {}
+        zones: list[dict[str, Any]] = self.data.get("essence_zones") or []
+
+        weapon = self.find_weapon(query)
+        tag_keys: list[str] = []
+        title = query.strip()
+
+        if weapon is not None:
+            title = str(weapon.get("name", title))
+            raw_key = str(weapon.get("gem_tag_key") or "")
+            tag_keys = [t.strip() for t in raw_key.split("+") if t.strip()]
+        else:
+            # Allow searching directly by Chinese stat name (e.g., "力量 攻击 爆发")
+            parts = [p.strip().lower() for p in query.replace("+", " ").split() if p.strip()]
+            for p in parts:
+                for tag_id, g_info in gems.items():
+                    if p in tag_id.lower() or p in str(g_info.get("name", "")).lower():
+                        if tag_id not in tag_keys:
+                            tag_keys.append(tag_id)
+                        break
+
+        if not tag_keys:
+            return None
+
+        resolved_tags = [
+            {"tag_id": t, "name": str((gems.get(t) or {}).get("name") or t)}
+            for t in tag_keys
+        ]
+        tag_set = set(tag_keys)
+
+        matched_zones: list[dict[str, Any]] = []
+        for z in zones:
+            zone_all = (
+                set(z.get("prim_terms") or [])
+                | set(z.get("sec_terms") or [])
+                | set(z.get("skill_terms") or [])
+            )
+            if tag_set.issubset(zone_all):
+                co_weapons: list[str] = []
+                for w in weapons.values():
+                    if weapon and w.get("id") == weapon.get("id"):
+                        continue
+                    w_tags = {
+                        x.strip()
+                        for x in str(w.get("gem_tag_key") or "").split("+")
+                        if x.strip()
+                    }
+                    if w_tags and w_tags.issubset(zone_all):
+                        co_weapons.append(str(w.get("name", w.get("id", ""))))
+                matched_zones.append(
+                    {
+                        "zone_name": str(z.get("name", z.get("id", "未知淤积点"))),
+                        "co_weapons": co_weapons[:6],
+                    }
+                )
+
+        return {
+            "query": title,
+            "weapon": weapon,
+            "tags": resolved_tags,
+            "zones": matched_zones,
+        }
+
+    # === Live Sync from rmxlinux/EndfieldData ===
+
+    async def _fetch_table(
+        self,
+        session: aiohttp.ClientSession,
+        api_base: str,
+        filename: str,
+        *,
+        required: bool = False,
+    ) -> Any:
+        url = f"{api_base.rstrip('/')}/{filename}"
+        headers = {
+            "User-Agent": "si-bot-endfield",
+            "Accept": "application/vnd.github.raw+json",
+        }
+        try:
+            async with session.get(
+                url,
+                headers=headers,
+                timeout=aiohttp.ClientTimeout(total=45),
+            ) as resp:
+                if resp.status >= 400:
+                    if required:
+                        raise RuntimeError(f"Failed to fetch {filename}: HTTP {resp.status}")
+                    return {}
+                return await resp.json(content_type=None)
+        except Exception:
+            if required:
+                raise
+            return {}
+
+    async def sync_from_github(
+        self,
+        session: aiohttp.ClientSession,
+        api_base: str,
+    ) -> dict[str, int]:
+        """Download EndfieldData TableCfg files, resolve CN i18n, and persist compact cache."""
+        i18n_raw = await self._fetch_table(session, api_base, "I18nTextTable_CN.json")
+        i18n: dict[str, str] = (
+            {str(k): str(v) for k, v in i18n_raw.items()}
+            if isinstance(i18n_raw, dict)
+            else {}
+        )
+
+        char_tbl = await self._fetch_table(session, api_base, "CharacterTable.json", required=True)
+        wpn_tbl = await self._fetch_table(session, api_base, "WeaponBasicTable.json", required=True)
+        equip_tbl = await self._fetch_table(session, api_base, "EquipTable.json")
+        suit_tbl = await self._fetch_table(session, api_base, "EquipSuitTable.json")
+        item_tbl = await self._fetch_table(session, api_base, "ItemTable.json")
+        gem_tbl = await self._fetch_table(session, api_base, "GemTable.json")
+        gem_tag_id_tbl = await self._fetch_table(session, api_base, "GemTagIdTable.json")
+        gem_wpn_tbl = await self._fetch_table(session, api_base, "GemTagKeyToWeaponTable.json")
+        energy_tbl = await self._fetch_table(
+            session, api_base, "WorldEnergyPointGroupTable.json"
+        )
+        craft_tbl = await self._fetch_table(session, api_base, "FactoryMachineCraftTable.json")
+        building_tbl = await self._fetch_table(session, api_base, "FactoryBuildingTable.json")
+
+        compiled = self.compile_tables(
+            i18n=i18n,
+            char_tbl=char_tbl,
+            wpn_tbl=wpn_tbl,
+            equip_tbl=equip_tbl,
+            suit_tbl=suit_tbl,
+            item_tbl=item_tbl,
+            gem_tbl=gem_tbl,
+            gem_tag_id_tbl=gem_tag_id_tbl,
+            gem_wpn_tbl=gem_wpn_tbl,
+            energy_tbl=energy_tbl,
+            craft_tbl=craft_tbl,
+            building_tbl=building_tbl,
+        )
+        # Preserve seed calendar events if compiled doesn't include any
+        if not compiled.get("calendar_events"):
+            compiled["calendar_events"] = self.data.get("calendar_events") or []
+
+        self.cache_dir.mkdir(parents=True, exist_ok=True)
+        self.cache_file.write_text(
+            json.dumps(compiled, ensure_ascii=False, indent=2),
+            encoding="utf-8",
+        )
+        self.data = compiled
+        return self.stats()
+
+    def compile_tables(
+        self,
+        *,
+        i18n: dict[str, str],
+        char_tbl: dict[str, Any],
+        wpn_tbl: dict[str, Any],
+        equip_tbl: dict[str, Any],
+        suit_tbl: dict[str, Any],
+        item_tbl: dict[str, Any],
+        gem_tbl: dict[str, Any],
+        gem_tag_id_tbl: dict[str, Any],
+        gem_wpn_tbl: dict[str, Any],
+        energy_tbl: dict[str, Any],
+        craft_tbl: dict[str, Any],
+        building_tbl: dict[str, Any],
+    ) -> dict[str, Any]:
+        """Normalize raw EndfieldData TableCfg dicts into a compact queryable index."""
+        # Reverse map weapon_id -> gem_tag_key
+        wpn_to_gem_key: dict[str, str] = {}
+        if isinstance(gem_wpn_tbl, dict):
+            for tag_key, obj in gem_wpn_tbl.items():
+                if isinstance(obj, dict):
+                    for wid in obj.get("list") or []:
+                        wpn_to_gem_key[str(wid)] = str(tag_key)
+
+        # Term ID -> tagId
+        term_to_tag: dict[str, str] = {}
+        gems_out: dict[str, dict[str, Any]] = {}
+        if isinstance(gem_tbl, dict):
+            for term_id, g in gem_tbl.items():
+                if not isinstance(g, dict):
+                    continue
+                tag_id = str(g.get("tagId") or term_id)
+                term_to_tag[str(term_id)] = tag_id
+                gems_out[tag_id] = {
+                    "term_id": str(term_id),
+                    "name": _resolve_i18n(g.get("tagName"), i18n, tag_id),
+                    "term_type": int(g.get("termType", 0) or 0),
+                }
+        if isinstance(gem_tag_id_tbl, dict):
+            for tag_id, term_id in gem_tag_id_tbl.items():
+                term_to_tag[str(term_id)] = str(tag_id)
+
+        operators_out: dict[str, dict[str, Any]] = {}
+        if isinstance(char_tbl, dict):
+            for cid, c in char_tbl.items():
+                if not isinstance(c, dict):
+                    continue
+                attrs = _extract_attr_map(c)
+                prof = c.get("profession", 0)
+                wtype = c.get("weaponType", 0)
+                operators_out[cid] = {
+                    "id": cid,
+                    "name": _resolve_i18n(
+                        c.get("name"), i18n, _resolve_i18n(c.get("engName"), i18n, cid)
+                    ),
+                    "eng_name": _resolve_i18n(c.get("engName"), i18n, cid),
+                    "rarity": int(c.get("rarity", 5) or 5),
+                    "profession": _PROFESSION_MAP.get(int(prof), str(prof))
+                    if isinstance(prof, int)
+                    else str(prof),
+                    "weapon_type": _WEAPON_TYPE_MAP.get(int(wtype), str(wtype))
+                    if isinstance(wtype, int)
+                    else str(wtype),
+                    "department": _resolve_i18n(c.get("department"), i18n, "终末地工业"),
+                    "base_hp": int(attrs.get(1, 0)),
+                    "base_atk": int(attrs.get(2, 0)),
+                    "base_def": int(attrs.get(3, 0)),
+                    "tags": [str(t) for t in (c.get("charTagList") or [])[:4]],
+                    "desc": _resolve_i18n(c.get("charDesc") or c.get("desc"), i18n, ""),
+                }
+
+        weapons_out: dict[str, dict[str, Any]] = {}
+        if isinstance(wpn_tbl, dict):
+            for wid, w in wpn_tbl.items():
+                if not isinstance(w, dict):
+                    continue
+                wtype = w.get("weaponType", 0)
+                weapons_out[wid] = {
+                    "id": wid,
+                    "name": _resolve_i18n(
+                        w.get("weaponName") or w.get("name"),
+                        i18n,
+                        _resolve_i18n(w.get("engName"), i18n, wid),
+                    ),
+                    "eng_name": _resolve_i18n(w.get("engName"), i18n, wid),
+                    "rarity": int(w.get("rarity", 4) or 4),
+                    "max_lv": int(w.get("maxLv", 90) or 90),
+                    "weapon_type": _WEAPON_TYPE_MAP.get(int(wtype), str(wtype))
+                    if isinstance(wtype, int)
+                    else str(wtype),
+                    "gem_tag_key": wpn_to_gem_key.get(wid, ""),
+                    "desc": _resolve_i18n(w.get("weaponDesc"), i18n, ""),
+                }
+
+        items_out: dict[str, dict[str, Any]] = {}
+        item_name_by_id: dict[str, str] = {}
+        if isinstance(item_tbl, dict):
+            for iid, it in item_tbl.items():
+                if not isinstance(it, dict):
+                    continue
+                name = _resolve_i18n(it.get("name"), i18n, iid)
+                item_name_by_id[iid] = name
+                items_out[iid] = {
+                    "id": iid,
+                    "name": name,
+                    "rarity": int(it.get("rarity", 1) or 1),
+                    "item_type": str(it.get("type", "道具")),
+                    "desc": _resolve_i18n(it.get("desc") or it.get("decoDesc"), i18n, ""),
+                }
+
+        suits_out: dict[str, dict[str, Any]] = {}
+        if isinstance(suit_tbl, dict):
+            for sid, s in suit_tbl.items():
+                if not isinstance(s, dict):
+                    continue
+                eq_ids = s.get("equipList") or []
+                pieces: list[str] = []
+                for eid in eq_ids[:8]:
+                    eq = equip_tbl.get(eid) if isinstance(equip_tbl, dict) else None
+                    p_name = (
+                        _resolve_i18n((eq or {}).get("name"), i18n, item_name_by_id.get(eid, eid))
+                        if isinstance(eq, dict)
+                        else item_name_by_id.get(eid, str(eid))
+                    )
+                    if p_name not in pieces:
+                        pieces.append(p_name)
+                suits_out[sid] = {
+                    "id": sid,
+                    "name": _resolve_i18n(s.get("suitName") or s.get("name"), i18n, sid),
+                    "pieces": pieces[:6],
+                    "bonus_desc": _resolve_i18n(
+                        s.get("suitDesc") or s.get("skillDesc") or s.get("desc"),
+                        i18n,
+                        "装备同套装多件部位可激活套装效果。",
+                    ),
+                }
+
+        zones_out: list[dict[str, Any]] = []
+        if isinstance(energy_tbl, dict):
+            for gid, z in energy_tbl.items():
+                if not isinstance(z, dict):
+                    continue
+                zones_out.append(
+                    {
+                        "id": gid,
+                        "name": _resolve_i18n(z.get("gameGroupName"), i18n, gid),
+                        "prim_terms": [
+                            term_to_tag.get(str(t), str(t)) for t in (z.get("primAttrTermIds") or [])
+                        ],
+                        "sec_terms": [
+                            term_to_tag.get(str(t), str(t)) for t in (z.get("secAttrTermIds") or [])
+                        ],
+                        "skill_terms": [
+                            term_to_tag.get(str(t), str(t)) for t in (z.get("skillAttrTermIds") or [])
+                        ],
+                    }
+                )
+
+        # Compile FactoryMachineCraftTable -> ProductionPlanner recipes format
+        machine_names: dict[str, str] = {}
+        if isinstance(building_tbl, dict):
+            for bid, b in building_tbl.items():
+                if isinstance(b, dict):
+                    machine_names[bid] = _resolve_i18n(b.get("name"), i18n, bid)
+
+        compiled_recipes: list[dict[str, Any]] = []
+        if isinstance(craft_tbl, dict):
+            for rec in craft_tbl.values():
+                if not isinstance(rec, dict):
+                    continue
+                outcomes = rec.get("outcomes") or []
+                ingredients = rec.get("ingredients") or []
+                if not outcomes or not ingredients:
+                    continue
+                out_group = (outcomes[0] or {}).get("group") or []
+                if not out_group:
+                    continue
+                out_id = str(out_group[0].get("id", ""))
+                out_qty = int(out_group[0].get("count", 1) or 1)
+                out_name = item_name_by_id.get(out_id, out_id)
+
+                inputs_map: dict[str, int] = {}
+                for ing in ingredients:
+                    for g in (ing or {}).get("group") or []:
+                        iid = str(g.get("id", ""))
+                        if iid:
+                            inputs_map[item_name_by_id.get(iid, iid)] = int(g.get("count", 1) or 1)
+                if not inputs_map:
+                    continue
+                mid = str(rec.get("machineId", "component_mc_1"))
+                compiled_recipes.append(
+                    {
+                        "output": out_name,
+                        "output_qty": out_qty,
+                        "time_sec": max(1, int(rec.get("progressRound", 2) or 2)),
+                        "machine": machine_names.get(mid, mid),
+                        "aliases": [out_id] if out_id != out_name else [],
+                        "inputs": inputs_map,
+                    }
+                )
+
+        return {
+            "version": "endfield-data-synced",
+            "operators": operators_out,
+            "weapons": weapons_out,
+            "equip_suits": suits_out,
+            "items": items_out,
+            "gems": gems_out,
+            "essence_zones": zones_out,
+            "recipes": {"recipes": compiled_recipes},
+        }

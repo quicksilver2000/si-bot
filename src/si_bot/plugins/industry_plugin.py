@@ -12,9 +12,9 @@ def register_industry_plugin(router: BotRouter) -> None:
 
     @router.command(
         "prod",
-        aliases=("产线", "工厂", "计算"),
-        usage="/产线 <物品> [每分钟产量]",
-        summary="计算终末地 AIC 产线设备数量、功耗与原料链路图",
+        aliases=("合成查询", "产线", "工厂", "计算"),
+        usage="/合成查询 <物品> [速率]",
+        summary="查询完整合成途径与AIC产线设备/功耗配平",
         category="工业产线",
     )
     async def cmd_prod(ctx: CommandContext) -> None:
@@ -92,9 +92,9 @@ def register_industry_plugin(router: BotRouter) -> None:
 
     @router.command(
         "bp_find",
-        aliases=("蓝图查", "查蓝图", "蓝图"),
-        usage="/蓝图查 [关键词]",
-        summary="检索本群保存的工业蓝图列表与蓝图码",
+        aliases=("蓝图查询", "蓝图查", "查蓝图", "蓝图"),
+        usage="/蓝图查询 [关键词]",
+        summary="搜索指定蓝图或展示本群共享蓝图",
         category="工业产线",
     )
     async def cmd_bp_find(ctx: CommandContext) -> None:

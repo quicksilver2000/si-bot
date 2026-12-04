@@ -27,8 +27,22 @@ class Settings(BaseSettings):
         alias="QQ_AUTH_URL",
     )
 
+    bot_admin_openids: str = Field(default="", alias="BOT_ADMIN_OPENIDS")
     db_path: Path = Field(default=Path("data/si_bot.db"), alias="DB_PATH")
     recipes_path: Path = Field(default=Path("data/recipes.json"), alias="RECIPES_PATH")
+    cache_dir: Path = Field(default=Path("data/cache"), alias="CACHE_DIR")
+    endfield_data_api_base: str = Field(
+        default="https://api.github.com/repos/rmxlinux/EndfieldData/contents/TableCfg",
+        alias="ENDFIELD_DATA_API_BASE",
+    )
+    efsim_api_base: str = Field(
+        default="https://api.github.com/repos/HetmesAskalana/efsim/contents/public",
+        alias="EFSIM_API_BASE",
+    )
+    announcement_api_url: str = Field(
+        default="https://web-api.hypergryph.com/content/v1/announcements?app=endfield",
+        alias="ANNOUNCEMENT_API_URL",
+    )
     tz: str = Field(default="Asia/Shanghai", alias="TZ")
     log_level: str = Field(default="INFO", alias="LOG_LEVEL")
     command_prefixes: str = Field(default="/,!", alias="COMMAND_PREFIXES")
@@ -54,6 +68,11 @@ class Settings(BaseSettings):
         """Return non-empty command prefixes."""
         items = [p.strip() for p in self.command_prefixes.split(",") if p.strip()]
         return tuple(items) if items else ("/",)
+
+    @property
+    def admin_openid_set(self) -> set[str]:
+        """Return configured global bot admin openids."""
+        return {x.strip() for x in self.bot_admin_openids.split(",") if x.strip()}
 
 
 def resolve_tz(tz_name: str) -> tzinfo:

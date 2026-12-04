@@ -91,6 +91,14 @@ class BotRouter:
             sections.setdefault(meta.category, []).append(meta)
         return sections
 
+    def list_categories(self) -> list[str]:
+        """Return unique registered command categories in order."""
+        seen: list[str] = []
+        for meta in self._registered:
+            if meta.category not in seen:
+                seen.append(meta.category)
+        return seen
+
     def _clean_text(self, content: str) -> str:
         text = _LEADING_AT_RE.sub("", content).strip()
         for prefix in self.settings.prefix_list:
@@ -130,6 +138,15 @@ class BotRouter:
         )
 
         if meta is not None:
+            if (
+                event.group_openid
+                and meta.category not in ("系统核心", "群管理")
+                and not await self.db.is_category_enabled(event.group_openid, meta.category)
+            ):
+                await ctx.reply_text(
+                    f"本群已关闭 [{meta.category}] 模块，群管理员可通过 /群管理 重新开启。"
+                )
+                return
             ctx.command = meta.name
             ctx.raw_args = rest
             ctx.args = rest.split() if rest else []

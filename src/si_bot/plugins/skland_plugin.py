@@ -11,7 +11,15 @@ from si_bot.config import resolve_tz
 from si_bot.db import Database
 from si_bot.framework import BotRouter, CommandContext, DailyScheduler
 from si_bot.integrations import SklandClient, SklandError
-from si_bot.render import render_note_card, render_profile_card, render_qr_card
+from si_bot.render import (
+    render_crisis_card,
+    render_domain_card,
+    render_monument_card,
+    render_note_card,
+    render_profile_card,
+    render_qr_card,
+    render_spaceship_card,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -225,9 +233,34 @@ def register_skland_plugin(router: BotRouter, scheduler: DailyScheduler) -> None
         await ctx.reply_text(f"每日自动签到已{'开启' if enabled else '关闭'}。")
 
     @router.command(
+        "skland_hub",
+        aliases=("森空岛管理", "森空岛", "skland"),
+        usage="/森空岛管理",
+        summary="查看森空岛绑定状态、签到开关与常用操作指引",
+        category="森空岛终端",
+    )
+    async def cmd_skland_hub(ctx: CommandContext) -> None:
+        acct = await ctx.db.get_skland_account(ctx.event.user_openid)
+        if not acct:
+            await ctx.reply_text(
+                "【森空岛账户管理】当前未绑定账号。\n"
+                "• 发送 /绑定 获取扫码二维码\n"
+                "• 发送 /绑定 <Token> 直接使用通行证绑定"
+            )
+            return
+        status_txt = "已开启" if acct.get("auto_signin") else "已关闭"
+        last_date = acct.get("last_signin_date") or "尚未记录"
+        await ctx.reply_text(
+            f"【森空岛账户管理】\n"
+            f"管理员：{acct['nickname']} (UID: {acct['role_id']})\n"
+            f"每日自动签到：{status_txt}（最近签到：{last_date}）\n"
+            f"快捷操作：/签到 | /自动签到 开/关 | /理智查询 | /帝江号查询 | /地区查询 | /解绑"
+        )
+
+    @router.command(
         "note",
-        aliases=("便签", "理智"),
-        usage="/便签",
+        aliases=("理智查询", "便签", "理智"),
+        usage="/理智查询",
         summary="生成终末地实时理智与日常便签卡片",
         category="森空岛终端",
     )
@@ -262,7 +295,7 @@ def register_skland_plugin(router: BotRouter, scheduler: DailyScheduler) -> None
 
     @router.command(
         "profile",
-        aliases=("面板", "角色", "干员"),
+        aliases=("面板", "角色"),
         usage="/面板",
         summary="生成当前绑定账号的干员练度面板图",
         category="森空岛终端",
@@ -292,3 +325,70 @@ def register_skland_plugin(router: BotRouter, scheduler: DailyScheduler) -> None
             chars=card_data["chars"],
         )
         await ctx.reply_image(png)
+
+    async def _fetch_card_or_notify(ctx: CommandContext) -> dict[str, Any] | None:
+        acct = await ctx.db.get_skland_account(ctx.event.user_openid)
+        if not acct:
+            await ctx.reply_text("请先发送 /绑定 或 /森空岛管理 完成账号绑定。")
+            return None
+        skland: SklandClient = ctx.services["skland"]
+        try:
+            return await _with_cred_refresh(
+                ctx.db,
+                skland,
+                acct,
+                lambda c, s: skland.get_endfield_card(
+                    c, s, role_id=acct["role_id"], server_id=acct["server_id"]
+                ),
+            )
+        except SklandError as exc:
+            await ctx.reply_text(f"获取森空岛数据失败：{exc}")
+            return None
+
+    @router.command(
+        "spaceship",
+        aliases=("帝江号查询", "帝江号", "spaceship"),
+        usage="/帝江号查询",
+        summary="查询帝江号舱室等级与驻守干员信息",
+        category="森空岛终端",
+    )
+    async def cmd_spaceship(ctx: CommandContext) -> None:
+        data = await _fetch_card_or_notify(ctx)
+        if data is not None:
+            await ctx.reply_image(render_spaceship_card(data["nickname"], data["spaceship"]))
+
+    @router.command(
+        "domain",
+        aliases=("地区查询", "地区", "地区建设", "domain"),
+        usage="/地区查询",
+        summary="查询终末地各地区建设进度与调度等级",
+        category="森空岛终端",
+    )
+    async def cmd_domain(ctx: CommandContext) -> None:
+        data = await _fetch_card_or_notify(ctx)
+        if data is not None:
+            await ctx.reply_image(render_domain_card(data["nickname"], data["domains"]))
+
+    @router.command(
+        "monument",
+        aliases=("影拓丰碑", "丰碑", "monument"),
+        usage="/影拓丰碑",
+        summary="查询绑定账号的影拓丰碑通关记录",
+        category="森空岛终端",
+    )
+    async def cmd_monument(ctx: CommandContext) -> None:
+        data = await _fetch_card_or_notify(ctx)
+        if data is not None:
+            await ctx.reply_image(render_monument_card(data["nickname"], data["monuments"]))
+
+    @router.command(
+        "crisis",
+        aliases=("危机合约", "合约", "crisis"),
+        usage="/危机合约",
+        summary="查询绑定账号的危机合约挑战分数与任务",
+        category="森空岛终端",
+    )
+    async def cmd_crisis(ctx: CommandContext) -> None:
+        data = await _fetch_card_or_notify(ctx)
+        if data is not None:
+            await ctx.reply_image(render_crisis_card(data["nickname"], data["crisis"]))

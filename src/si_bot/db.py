@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
@@ -110,6 +111,26 @@ class Database:
                 group_openid TEXT PRIMARY KEY,
                 notify_signin INTEGER NOT NULL DEFAULT 0,
                 last_seen_at TEXT NOT NULL
+            );
+
+            CREATE TABLE IF NOT EXISTS gacha_sim_state (
+                user_openid TEXT PRIMARY KEY,
+                pity_6 INTEGER NOT NULL DEFAULT 0,
+                pity_5 INTEGER NOT NULL DEFAULT 0,
+                up_counter INTEGER NOT NULL DEFAULT 0,
+                got_up INTEGER NOT NULL DEFAULT 0,
+                total_pulls INTEGER NOT NULL DEFAULT 0,
+                six_count INTEGER NOT NULL DEFAULT 0,
+                updated_at TEXT NOT NULL
+            );
+
+            CREATE TABLE IF NOT EXISTS group_settings (
+                group_openid TEXT PRIMARY KEY,
+                disabled_categories TEXT NOT NULL DEFAULT '[]',
+                admin_openids TEXT NOT NULL DEFAULT '[]',
+                welcome_text TEXT NOT NULL DEFAULT '',
+                subscribe_news INTEGER NOT NULL DEFAULT 0,
+                updated_at TEXT NOT NULL
             );
             """
         )
@@ -471,3 +492,176 @@ class Database:
             row = await cur.fetchone()
             counts[key] = int(row[0]) if row else 0
         return counts
+
+    # === Global Gacha Stats & Simulator ===
+
+    async def get_global_gacha_stats(self) -> dict[str, Any]:
+        """Aggregate anonymized global pull statistics across all bot users."""
+        cur = await self.conn.execute(
+            "SELECT COUNT(*), COUNT(DISTINCT user_openid), SUM(CASE WHEN rarity >= 6 THEN 1 ELSE 0 END) FROM gacha_records"
+        )
+        row = await cur.fetchone()
+        total = int(row[0] or 0) if row else 0
+        users = int(row[1] or 0) if row else 0
+        six_count = int(row[2] or 0) if row else 0
+        six_rate = (six_count / total * 100.0) if total else 0.0
+        avg_six = (total / six_count) if six_count else 0.0
+
+        top_cur = await self.conn.execute(
+            """
+            SELECT char_name, COUNT(*) AS cnt
+            FROM gacha_records
+            WHERE rarity >= 6
+            GROUP BY char_name
+            ORDER BY cnt DESC, char_name ASC
+            LIMIT 8
+            """
+        )
+        top_rows = await top_cur.fetchall()
+        top_six = [{"char_name": str(r[0]), "count": int(r[1])} for r in top_rows]
+        return {
+            "users": users,
+            "total": total,
+            "six_count": six_count,
+            "six_rate": six_rate,
+            "avg_six": avg_six,
+            "top_six": top_six,
+        }
+
+    async def get_gacha_sim_state(self, user_openid: str) -> dict[str, int]:
+        cur = await self.conn.execute(
+            "SELECT * FROM gacha_sim_state WHERE user_openid = ?",
+            (user_openid,),
+        )
+        row = await cur.fetchone()
+        if not row:
+            return {
+                "pity_6": 0,
+                "pity_5": 0,
+                "up_counter": 0,
+                "got_up": 0,
+                "total_pulls": 0,
+                "six_count": 0,
+            }
+        return {
+            "pity_6": int(row["pity_6"]),
+            "pity_5": int(row["pity_5"]),
+            "up_counter": int(row["up_counter"]),
+            "got_up": int(row["got_up"]),
+            "total_pulls": int(row["total_pulls"]),
+            "six_count": int(row["six_count"]),
+        }
+
+    async def save_gacha_sim_state(self, user_openid: str, state: dict[str, int]) -> None:
+        await self.conn.execute(
+            """
+            INSERT INTO gacha_sim_state (
+                user_openid, pity_6, pity_5, up_counter, got_up, total_pulls, six_count, updated_at
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+            ON CONFLICT(user_openid) DO UPDATE SET
+                pity_6 = excluded.pity_6,
+                pity_5 = excluded.pity_5,
+                up_counter = excluded.up_counter,
+                got_up = excluded.got_up,
+                total_pulls = excluded.total_pulls,
+                six_count = excluded.six_count,
+                updated_at = excluded.updated_at
+            """,
+            (
+                user_openid,
+                int(state.get("pity_6", 0)),
+                int(state.get("pity_5", 0)),
+                int(state.get("up_counter", 0)),
+                int(state.get("got_up", 0)),
+                int(state.get("total_pulls", 0)),
+                int(state.get("six_count", 0)),
+                _utc_now_iso(),
+            ),
+        )
+        await self.conn.commit()
+
+    async def reset_gacha_sim_state(self, user_openid: str) -> None:
+        await self.conn.execute(
+            "DELETE FROM gacha_sim_state WHERE user_openid = ?",
+            (user_openid,),
+        )
+        await self.conn.commit()
+
+    # === Group Settings ===
+
+    async def get_group_settings(self, group_openid: str) -> dict[str, Any]:
+        cur = await self.conn.execute(
+            "SELECT * FROM group_settings WHERE group_openid = ?",
+            (group_openid,),
+        )
+        row = await cur.fetchone()
+        if not row:
+            return {
+                "group_openid": group_openid,
+                "disabled_categories": [],
+                "admin_openids": [],
+                "welcome_text": "",
+                "subscribe_news": False,
+            }
+        try:
+            disabled = json.loads(row["disabled_categories"] or "[]")
+        except Exception:
+            disabled = []
+        try:
+            admins = json.loads(row["admin_openids"] or "[]")
+        except Exception:
+            admins = []
+        return {
+            "group_openid": group_openid,
+            "disabled_categories": [str(x) for x in disabled],
+            "admin_openids": [str(x) for x in admins],
+            "welcome_text": str(row["welcome_text"] or ""),
+            "subscribe_news": bool(row["subscribe_news"]),
+        }
+
+    async def update_group_settings(
+        self,
+        group_openid: str,
+        *,
+        disabled_categories: list[str] | None = None,
+        admin_openids: list[str] | None = None,
+        welcome_text: str | None = None,
+        subscribe_news: bool | None = None,
+    ) -> dict[str, Any]:
+        cur = await self.get_group_settings(group_openid)
+        new_disabled = (
+            disabled_categories if disabled_categories is not None else cur["disabled_categories"]
+        )
+        new_admins = admin_openids if admin_openids is not None else cur["admin_openids"]
+        new_welcome = welcome_text if welcome_text is not None else cur["welcome_text"]
+        new_sub = subscribe_news if subscribe_news is not None else cur["subscribe_news"]
+
+        await self.conn.execute(
+            """
+            INSERT INTO group_settings (
+                group_openid, disabled_categories, admin_openids, welcome_text, subscribe_news, updated_at
+            ) VALUES (?, ?, ?, ?, ?, ?)
+            ON CONFLICT(group_openid) DO UPDATE SET
+                disabled_categories = excluded.disabled_categories,
+                admin_openids = excluded.admin_openids,
+                welcome_text = excluded.welcome_text,
+                subscribe_news = excluded.subscribe_news,
+                updated_at = excluded.updated_at
+            """,
+            (
+                group_openid,
+                json.dumps(sorted(set(new_disabled)), ensure_ascii=False),
+                json.dumps(sorted(set(new_admins)), ensure_ascii=False),
+                new_welcome,
+                1 if new_sub else 0,
+                _utc_now_iso(),
+            ),
+        )
+        await self.conn.commit()
+        return await self.get_group_settings(group_openid)
+
+    async def is_category_enabled(self, group_openid: str, category: str) -> bool:
+        if not group_openid:
+            return True
+        gs = await self.get_group_settings(group_openid)
+        return category not in gs["disabled_categories"]

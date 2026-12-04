@@ -15,9 +15,12 @@ from si_bot.db import Database
 from si_bot.framework import BotRouter, DailyScheduler
 from si_bot.integrations import (
     AiWikiService,
+    EndfieldDataStore,
     EndfieldGachaClient,
+    EndfieldNewsClient,
     OcrClient,
     ProductionPlanner,
+    PuzzleStore,
     SklandClient,
 )
 from si_bot.plugins import register_all_plugins
@@ -63,10 +66,23 @@ async def build_app(settings: Settings | None = None) -> BotApplication:
     rest = QQRestClient(session=session, token_manager=token_mgr, api_base=cfg.qq_api_base)
 
     planner = ProductionPlanner(cfg.recipes_path)
+    gamedata = EndfieldDataStore(cfg.cache_dir)
+    planner.merge_recipes(gamedata.get_synced_recipes())
+    puzzle = PuzzleStore(cfg.cache_dir)
+    news = EndfieldNewsClient(
+        session=session,
+        gamedata=gamedata,
+        announcement_url=cfg.announcement_api_url,
+        tz_name=cfg.tz,
+    )
     services = {
+        "http_session": session,
         "skland": SklandClient(session),
         "gacha": EndfieldGachaClient(session),
         "planner": planner,
+        "gamedata": gamedata,
+        "puzzle": puzzle,
+        "news": news,
         "ocr": OcrClient(session, cfg.ocr_api_url),
         "ai_wiki": AiWikiService(
             session=session,

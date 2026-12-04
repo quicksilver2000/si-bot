@@ -16,6 +16,7 @@ build/
 data/*.db
 data/*.db-wal
 data/*.db-shm
+data/cache/
 *.log
 
 # IDE / OS

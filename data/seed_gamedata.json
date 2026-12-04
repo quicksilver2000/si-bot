@@ -1,0 +1,301 @@
+{
+  "version": "seed-1.0",
+  "operators": {
+    "chr_0002_endminm": {
+      "id": "chr_0002_endminm",
+      "name": "管理员",
+      "eng_name": "Endministrator",
+      "rarity": 6,
+      "profession": "近卫",
+      "weapon_type": "单手剑",
+      "department": "终末地工业",
+      "base_hp": 500,
+      "base_atk": 30,
+      "base_def": 10,
+      "tags": ["主控", "物理", "破防"],
+      "desc": "终末地工业协议核心直属管理员，兼顾近战输出与战技破防。"
+    },
+    "chr_0003_pelica": {
+      "id": "chr_0003_pelica",
+      "name": "佩丽卡",
+      "eng_name": "Perlica",
+      "rarity": 5,
+      "profession": "术师",
+      "weapon_type": "施术单元",
+      "department": "终末地工业",
+      "base_hp": 430,
+      "base_atk": 34,
+      "base_def": 8,
+      "tags": ["电磁", "导电", "远程"],
+      "desc": "终末地工业监督，擅长电磁法术攻击与团队导电配合。"
+    },
+    "chr_0004_chen": {
+      "id": "chr_0004_chen",
+      "name": "陈千语",
+      "eng_name": "Chen Qianyu",
+      "rarity": 5,
+      "profession": "近卫",
+      "weapon_type": "单手剑",
+      "department": "终末地工业",
+      "base_hp": 480,
+      "base_atk": 31,
+      "base_def": 11,
+      "tags": ["物理", "连携", "突击"],
+      "desc": "行动敏捷的近卫干员，擅长高频斩击与快速连携触发。"
+    },
+    "chr_0005_laevatain": {
+      "id": "chr_0005_laevatain",
+      "name": "莱万汀",
+      "eng_name": "Laevatain",
+      "rarity": 6,
+      "profession": "突击",
+      "weapon_type": "单手剑",
+      "department": "终末地工业",
+      "base_hp": 490,
+      "base_atk": 38,
+      "base_def": 9,
+      "tags": ["灼热", "核心输出", "爆发"],
+      "desc": "高爆发灼热属性主力干员，围绕炽热附着打出高额终结伤害。"
+    },
+    "chr_0006_gilberta": {
+      "id": "chr_0006_gilberta",
+      "name": "洁尔佩塔",
+      "eng_name": "Gilberta",
+      "rarity": 6,
+      "profession": "辅助",
+      "weapon_type": "施术单元",
+      "department": "罗德岛支援",
+      "base_hp": 440,
+      "base_atk": 29,
+      "base_def": 9,
+      "tags": ["自然", "聚怪", "增伤"],
+      "desc": "具备牵引聚怪与法术脆弱增益的多面手辅助干员。"
+    },
+    "chr_0007_wulfgard": {
+      "id": "chr_0007_wulfgard",
+      "name": "狼卫",
+      "eng_name": "Wulfgard",
+      "rarity": 5,
+      "profession": "术师",
+      "weapon_type": "手铳",
+      "department": "特勤小队",
+      "base_hp": 450,
+      "base_atk": 32,
+      "base_def": 9,
+      "tags": ["灼热", "远程", "挂火"],
+      "desc": "使用双铳进行远程压制的灼热系干员，可稳定触发火系附着。"
+    },
+    "chr_0008_ember": {
+      "id": "chr_0008_ember",
+      "name": "余烬",
+      "eng_name": "Ember",
+      "rarity": 6,
+      "profession": "重装",
+      "weapon_type": "双手剑",
+      "department": "铁誓军",
+      "base_hp": 610,
+      "base_atk": 28,
+      "base_def": 16,
+      "tags": ["护盾", "生存", "灼热"],
+      "desc": "兼顾前排承伤、护盾保护与灼热反击的重装干员。"
+    },
+    "chr_0009_yvonne": {
+      "id": "chr_0009_yvonne",
+      "name": "伊冯",
+      "eng_name": "Yvonne",
+      "rarity": 6,
+      "profession": "突击",
+      "weapon_type": "手铳",
+      "department": "科研部门",
+      "base_hp": 445,
+      "base_atk": 37,
+      "base_def": 8,
+      "tags": ["寒冷", "暴击", "单体爆发"],
+      "desc": "擅长低温冰结体系的远程爆发干员，对单输出极高。"
+    }
+  },
+  "weapons": {
+    "wpn_sword_0023": {
+      "id": "wpn_sword_0023",
+      "name": "宏愿",
+      "eng_name": "Grand Vision",
+      "rarity": 6,
+      "max_lv": 90,
+      "weapon_type": "单手剑",
+      "gem_tag_key": "attr_str+attr_atk+burst",
+      "desc": "高基础攻击力的六星单手剑，提升爆发伤害与主属性加成。"
+    },
+    "wpn_sword_0019": {
+      "id": "wpn_sword_0019",
+      "name": "熔铸剑",
+      "eng_name": "Forgeborn Scathe",
+      "rarity": 6,
+      "max_lv": 90,
+      "weapon_type": "单手剑",
+      "gem_tag_key": "attr_wisd+attr_firedam+burst",
+      "desc": "莱万汀推荐六星专武，大幅强化灼热伤害与终结技倍率。"
+    },
+    "wpn_funnel_0019": {
+      "id": "wpn_funnel_0019",
+      "name": "协议手杖",
+      "eng_name": "Protocol Staff",
+      "rarity": 5,
+      "max_lv": 90,
+      "weapon_type": "施术单元",
+      "gem_tag_key": "attr_agi+attr_atk+burst",
+      "desc": "终末地制式高能施术单元，提供稳定的攻击力与爆发加成。"
+    },
+    "wpn_pistol_0011": {
+      "id": "wpn_pistol_0011",
+      "name": "艺术暴君",
+      "eng_name": "Artzy Tyrannical",
+      "rarity": 6,
+      "max_lv": 90,
+      "weapon_type": "手铳",
+      "gem_tag_key": "attr_agi+attr_atk+burst",
+      "desc": "六星高射速手铳，适合敏捷暴击输出干员。"
+    },
+    "wpn_lance_0012": {
+      "id": "wpn_lance_0012",
+      "name": "赤缨",
+      "eng_name": "Crimson Tassel",
+      "rarity": 6,
+      "max_lv": 90,
+      "weapon_type": "长柄武器",
+      "gem_tag_key": "attr_str+attr_atk+skill",
+      "desc": "高泛用长柄武器，兼顾力量、攻击与战技巧技加成。"
+    },
+    "wpn_claym_0009": {
+      "id": "wpn_claym_0009",
+      "name": "大雷斑",
+      "eng_name": "Thunderous Spot",
+      "rarity": 6,
+      "max_lv": 90,
+      "weapon_type": "双手剑",
+      "gem_tag_key": "attr_str+attr_heal+heal",
+      "desc": "余烬适配六星重剑，强化护盾、生存与治疗效益。"
+    }
+  },
+  "equip_suits": {
+    "suit_agi01": {
+      "id": "suit_agi01",
+      "name": "轻超域套装",
+      "pieces": ["轻超域护甲", "轻超域护手", "轻超域插件A", "轻超域插件B"],
+      "bonus_desc": "3件套：敏捷提升；施放连携技或终结技后获得攻击力与物理伤害加成。"
+    },
+    "suit_fire01": {
+      "id": "suit_fire01",
+      "name": "炽焰熔炉套装",
+      "pieces": ["熔炉护甲", "熔炉护手", "熔炉热敏芯片", "熔炉核心"],
+      "bonus_desc": "3件套：智识提升；对处于灼热附着状态下的敌人造成伤害大幅提高。"
+    },
+    "suit_proto01": {
+      "id": "suit_proto01",
+      "name": "协议赋能套装",
+      "pieces": ["协议护甲", "协议臂甲", "协议电容", "协议信标"],
+      "bonus_desc": "3件套：意志提升；释放战技后为全队提供攻击与技力回复增益。"
+    },
+    "suit_tundra01": {
+      "id": "suit_tundra01",
+      "name": "谷地开拓套装",
+      "pieces": ["开拓防寒服", "开拓手套", "开拓罗盘", "开拓储能件"],
+      "bonus_desc": "3件套：生命值与基础攻击提升，适合开荒期通用过渡。"
+    }
+  },
+  "items": {
+    "item_originium_ore": {
+      "id": "item_originium_ore",
+      "name": "源石矿",
+      "rarity": 2,
+      "item_type": "工业原料",
+      "desc": "塔卫二基础矿物资源，经研磨或精炼后广泛用于能源与工业制造。"
+    },
+    "item_amethyst_ore": {
+      "id": "item_amethyst_ore",
+      "name": "紫晶矿",
+      "rarity": 2,
+      "item_type": "工业原料",
+      "desc": "常见晶体矿物，精炼为紫晶纤维后可制造零件与容器。"
+    },
+    "item_battery_low": {
+      "id": "item_battery_low",
+      "name": "初级源石电池",
+      "rarity": 3,
+      "item_type": "供能产物",
+      "desc": "集成工业核心常用供能电池，可用于热能发电站稳定输出电力。"
+    },
+    "item_gold_ticket": {
+      "id": "item_gold_ticket",
+      "name": "折金票",
+      "rarity": 4,
+      "item_type": "货币/代币",
+      "desc": "塔卫二通用高价值结算票据，用于基地建设、调度交易与养成强化。"
+    }
+  },
+  "gems": {
+    "attr_agi": {"term_id": "gat_passive_attr_agi", "name": "敏捷提升", "term_type": 0},
+    "attr_str": {"term_id": "gat_passive_attr_str", "name": "力量提升", "term_type": 0},
+    "attr_wisd": {"term_id": "gat_passive_attr_wisd", "name": "智识提升", "term_type": 0},
+    "attr_will": {"term_id": "gat_passive_attr_will", "name": "意志提升", "term_type": 0},
+    "attr_main": {"term_id": "gat_passive_attr_main", "name": "主属性提升", "term_type": 0},
+    "attr_atk": {"term_id": "gat_passive_attr_atk", "name": "攻击力提升", "term_type": 1},
+    "attr_firedam": {"term_id": "gat_passive_attr_firedam", "name": "灼热伤害", "term_type": 1},
+    "attr_heal": {"term_id": "gat_passive_attr_heal", "name": "治疗效率", "term_type": 1},
+    "burst": {"term_id": "gat_skill_burst", "name": "终结技充能/爆发", "term_type": 2},
+    "skill": {"term_id": "gat_skill_craft", "name": "战技巧技", "term_type": 2},
+    "heal": {"term_id": "gat_skill_heal", "name": "守护/治疗", "term_type": 2}
+  },
+  "essence_zones": [
+    {
+      "id": "world_energy_point_group01",
+      "name": "枢纽区 · 能量淤积点",
+      "prim_terms": ["attr_agi", "attr_str", "attr_will", "attr_wisd", "attr_main"],
+      "sec_terms": ["attr_atk", "attr_firedam", "attr_heal"],
+      "skill_terms": ["burst", "skill", "heal"]
+    },
+    {
+      "id": "world_energy_point_group02",
+      "name": "源石研究园 · 能量淤积点",
+      "prim_terms": ["attr_str", "attr_wisd", "attr_main"],
+      "sec_terms": ["attr_atk", "attr_firedam"],
+      "skill_terms": ["burst", "skill"]
+    },
+    {
+      "id": "world_energy_point_group03",
+      "name": "矿脉源区 · 能量淤积点",
+      "prim_terms": ["attr_str", "attr_agi", "attr_will"],
+      "sec_terms": ["attr_atk", "attr_heal"],
+      "skill_terms": ["skill", "heal"]
+    },
+    {
+      "id": "world_energy_point_group04",
+      "name": "供能高地 · 能量淤积点",
+      "prim_terms": ["attr_agi", "attr_wisd", "attr_main"],
+      "sec_terms": ["attr_atk", "attr_firedam"],
+      "skill_terms": ["burst"]
+    }
+  ],
+  "calendar_events": [
+    {
+      "name": "特许寻访 · 炽焰余烬",
+      "category": "角色卡池",
+      "start_date": "2026-12-01",
+      "end_date": "2026-12-21",
+      "note": "六星限定干员概率UP，120抽必得当期UP"
+    },
+    {
+      "name": "集成工业 · 协议增效周",
+      "category": "基建活动",
+      "start_date": "2026-12-03",
+      "end_date": "2026-12-17",
+      "note": "完成地区调度任务领折金票与基质自选箱"
+    },
+    {
+      "name": "影拓丰碑 · 新赛季挑战",
+      "category": "高难玩法",
+      "start_date": "2026-11-28",
+      "end_date": "2026-12-28",
+      "note": "累计挑战积分兑换限定徽章与武器养成材料"
+    }
+  ]
+}

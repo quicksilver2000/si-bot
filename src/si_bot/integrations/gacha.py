@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import random
 import re
 from typing import Any
 from urllib.parse import parse_qs, urlparse
@@ -175,3 +176,67 @@ def analyze_pulls(records: list[dict[str, Any]]) -> dict[str, Any]:
         "luck_label": luck_label,
         "six_stars": six_stars,
     }
+
+
+def simulate_pulls(
+    count: int,
+    state: dict[str, int],
+    *,
+    up_name: str = "莱万汀(UP)",
+    standard_six: tuple[str, ...] = ("洁尔佩塔", "余烬", "伊冯", "艾尔黛拉"),
+    five_stars: tuple[str, ...] = ("佩丽卡", "陈千语", "狼卫", "赛希", "弧光"),
+    four_stars: tuple[str, ...] = ("埃特拉", "卡契尔", "安塔尔", "秋栗"),
+    rng: random.Random | None = None,
+) -> tuple[list[dict[str, Any]], dict[str, int]]:
+    """Simulate Endfield headhunting pulls (0.8% base, 66+ soft pity, 80 hard pity, 120 UP guarantee)."""
+    rand = rng or random.Random()
+    cur = {
+        "pity_6": int(state.get("pity_6", 0)),
+        "pity_5": int(state.get("pity_5", 0)),
+        "up_counter": int(state.get("up_counter", 0)),
+        "got_up": int(state.get("got_up", 0)),
+        "total_pulls": int(state.get("total_pulls", 0)),
+        "six_count": int(state.get("six_count", 0)),
+    }
+
+    results: list[dict[str, Any]] = []
+    for _ in range(max(1, min(count, 20))):
+        cur["total_pulls"] += 1
+        cur["up_counter"] += 1
+
+        # 6-star probability: 0.8% base, +5% per pull after 65 pulls (66th pull = 5.8%, ..., 80th = 100%)
+        if cur["pity_6"] >= 79:
+            p6 = 1.0
+        elif cur["pity_6"] >= 65:
+            p6 = min(1.0, 0.008 + (cur["pity_6"] - 64) * 0.05)
+        else:
+            p6 = 0.008
+
+        # 120-pull guaranteed featured UP if not yet obtained
+        force_up = cur["got_up"] == 0 and cur["up_counter"] >= 120
+        roll = rand.random()
+
+        if force_up or roll < p6:
+            is_up = force_up or (rand.random() < 0.5)
+            name = up_name if is_up else rand.choice(standard_six)
+            cost = cur["pity_6"] + 1
+            cur["pity_6"] = 0
+            cur["pity_5"] = 0
+            cur["six_count"] += 1
+            if is_up:
+                cur["got_up"] = 1
+            results.append({"name": name, "rarity": 6, "is_up": is_up, "cost": cost})
+        elif cur["pity_5"] >= 9 or roll < (p6 + 0.08):
+            cur["pity_6"] += 1
+            cur["pity_5"] = 0
+            results.append(
+                {"name": rand.choice(five_stars), "rarity": 5, "is_up": False, "cost": 0}
+            )
+        else:
+            cur["pity_6"] += 1
+            cur["pity_5"] += 1
+            results.append(
+                {"name": rand.choice(four_stars), "rarity": 4, "is_up": False, "cost": 0}
+            )
+
+    return results, cur
