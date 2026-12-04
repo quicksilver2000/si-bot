@@ -29,6 +29,36 @@ _QR_POLL_ATTEMPTS = 60  # 60 * 3s = 180s (3 minutes)
 _PENDING_SCAN_STATUSES = frozenset({0, 1, 100, 101})
 
 
+def _filter_profile_chars(
+    chars: list[dict[str, Any]], raw_filter: str
+) -> tuple[list[dict[str, Any]], str]:
+    """Sort and filter Skland roster by rarity/keyword for `/面板`."""
+    ordered = sorted(
+        chars,
+        key=lambda c: (
+            -int(c.get("rarity") or 0),
+            -int(c.get("level") or 0),
+            -int(c.get("evolve_phase") or 0),
+            -int(c.get("potential") or 0),
+            str(c.get("name") or ""),
+        ),
+    )
+    raw = raw_filter.strip().lower()
+    if not raw or raw in {"6", "6星", "六星", "6★"}:
+        six = [c for c in ordered if int(c.get("rarity") or 0) >= 6]
+        if six:
+            return six, "全部 6★ 干员"
+        return ordered, "全部已拥有干员"
+    if raw in {"5", "5星", "五星", "5★"}:
+        return [c for c in ordered if int(c.get("rarity") or 0) >= 5], "全部 6★ & 5★ 干员"
+    if raw in {"仅5星", "只看5星", "纯5星", "5only"}:
+        return [c for c in ordered if int(c.get("rarity") or 0) == 5], "仅 5★ 干员"
+    if raw in {"全部", "all", "所有", "全员"}:
+        return ordered, "全部已拥有干员"
+    matched = [c for c in ordered if raw in str(c.get("name") or "").lower()]
+    return matched, f"筛选：{raw_filter.strip()}"
+
+
 async def _bind_with_hg_token(
     db: Database,
     skland: SklandClient,
@@ -312,8 +342,8 @@ def register_skland_plugin(router: BotRouter, scheduler: DailyScheduler) -> None
     @router.command(
         "profile",
         aliases=("面板", "角色"),
-        usage="/面板",
-        summary="生成当前绑定账号的干员练度面板图",
+        usage="/面板 [5星|全部|干员名]",
+        summary="展示全部6星干员面板与头像（支持 5星 / 全部 筛选）",
         category="森空岛终端",
     )
     async def cmd_profile(ctx: CommandContext) -> None:
@@ -335,10 +365,44 @@ def register_skland_plugin(router: BotRouter, scheduler: DailyScheduler) -> None
             await ctx.reply_text(f"获取干员面板失败：{exc}")
             return
 
+        all_chars: list[dict[str, Any]] = card_data.get("chars") or []
+        shown, filter_label = _filter_profile_chars(all_chars, ctx.raw_args)
+        if ctx.raw_args.strip() and not shown:
+            await ctx.reply_text(
+                f"未在已绑定账号的干员列表中找到符合「{ctx.raw_args.strip()}」的干员。"
+            )
+            return
+
+        urls = {
+            str(ch.get("avatar_url") or "")
+            for ch in shown
+            if ch.get("avatar_url")
+        }
+        avatars: dict[str, bytes] = {}
+        if urls:
+            sem = asyncio.Semaphore(8)
+
+            async def _fetch_one(u: str) -> tuple[str, bytes | None]:
+                async with sem:
+                    return u, await skland.fetch_avatar_bytes(
+                        u, cache_dir=ctx.settings.cache_dir
+                    )
+
+            for u, data in await asyncio.gather(*(_fetch_one(u) for u in urls)):
+                if data:
+                    avatars[u] = data
+
+        six_count = sum(1 for c in all_chars if int(c.get("rarity") or 0) >= 6)
+        five_count = sum(1 for c in all_chars if int(c.get("rarity") or 0) == 5)
         png = render_profile_card(
             nickname=card_data["nickname"],
             level=card_data["level"],
-            chars=card_data["chars"],
+            chars=shown,
+            avatars=avatars,
+            filter_label=filter_label,
+            total_count=len(all_chars),
+            six_count=six_count,
+            five_count=five_count,
         )
         await ctx.reply_image(png)
 

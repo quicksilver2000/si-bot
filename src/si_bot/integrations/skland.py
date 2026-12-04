@@ -6,6 +6,7 @@ import hashlib
 import hmac
 import json
 import time
+from pathlib import Path
 from typing import Any
 from urllib.parse import urlencode
 
@@ -53,6 +54,12 @@ def generate_skland_signature(
     ).hexdigest()
     final_sign = hashlib.md5(digest_hex.encode("utf-8")).hexdigest()
     return final_sign, ts, header_ca_str
+
+
+def _val_str(obj: Any) -> str:
+    if isinstance(obj, dict):
+        return str(obj.get("value") or obj.get("name") or "")
+    return str(obj or "")
 
 
 def _parse_monuments(detail: dict[str, Any]) -> list[dict[str, Any]]:
@@ -514,6 +521,39 @@ class SklandClient:
             "crisis": _parse_crisis(detail),
         }
 
+    async def fetch_avatar_bytes(
+        self, url: str, *, cache_dir: Path | None = None
+    ) -> bytes | None:
+        """Download operator avatar/portrait image with optional local disk cache."""
+        clean_url = url.strip()
+        if not clean_url:
+            return None
+        cache_path: Path | None = None
+        if cache_dir is not None:
+            digest = hashlib.sha1(clean_url.encode("utf-8")).hexdigest()
+            cache_path = cache_dir / "skland_avatars" / f"{digest}.img"
+            if cache_path.is_file():
+                cached = cache_path.read_bytes()
+                if cached:
+                    return cached
+
+        try:
+            async with self._session.get(
+                clean_url,
+                headers={"User-Agent": f"Skland/{DEFAULT_VNAME}"},
+                timeout=aiohttp.ClientTimeout(total=10),
+            ) as resp:
+                if resp.status == 200:
+                    raw = await resp.read()
+                    if raw:
+                        if cache_path is not None:
+                            cache_path.parent.mkdir(parents=True, exist_ok=True)
+                            cache_path.write_bytes(raw)
+                        return raw
+        except Exception:
+            return None
+        return None
+
     async def get_endfield_card(
         self,
         cred: str,
@@ -558,11 +598,22 @@ class SklandClient:
                 rarity_val = int(rarity_raw or 5)
             chars.append(
                 {
+                    "id": str(c.get("id") or char_data.get("id") or ""),
                     "name": char_data.get("name") or c.get("name") or "未知干员",
-                    "level": c.get("level") or char_data.get("level") or 1,
+                    "level": int(c.get("level") or char_data.get("level") or 1),
                     "rarity": rarity_val,
-                    "potential": c.get("potentialLevel", c.get("potential", 0)),
+                    "potential": int(c.get("potentialLevel", c.get("potential", 0)) or 0),
+                    "evolve_phase": int(c.get("evolvePhase", 0) or 0),
+                    "profession": _val_str(char_data.get("profession")),
+                    "element": _val_str(char_data.get("property")),
                     "weapon": weapon_data.get("name") or "-",
+                    "weapon_level": int(weapon_obj.get("level", 0) or 0),
+                    "avatar_url": str(
+                        char_data.get("avatarRtUrl")
+                        or char_data.get("avatarSqUrl")
+                        or char_data.get("illustrationUrl")
+                        or ""
+                    ),
                 }
             )
 

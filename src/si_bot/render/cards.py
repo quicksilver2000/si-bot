@@ -246,14 +246,41 @@ def render_note_card(
     return image_to_png_bytes(img)
 
 
-def render_profile_card(nickname: str, level: str, chars: list[dict[str, Any]]) -> bytes:
-    """Render Endfield operator showcase card."""
-    width = 880
-    shown = chars[:12]
+def render_profile_card(
+    nickname: str,
+    level: str,
+    chars: list[dict[str, Any]],
+    *,
+    avatars: dict[str, bytes] | None = None,
+    filter_label: str = "",
+    total_count: int | None = None,
+    six_count: int | None = None,
+    five_count: int | None = None,
+) -> bytes:
+    """Render Endfield operator showcase card (no 12-op limit, with avatar thumbnails)."""
+    width = 1080
+    shown = chars
+    has_summary = bool(filter_label or total_count is not None)
+    summary_h = 42 if has_summary else 0
     rows = max(1, (len(shown) + 2) // 3)
-    height = 200 + rows * 116
+    card_h = 122
+    row_gap = 12
+    height = 174 + summary_h + rows * (card_h + row_gap)
     img, draw = create_canvas(width, height)
     y = draw_header(draw, width, f"干员档案面板 // {nickname} (Lv.{level})")
+
+    if has_summary:
+        draw_panel(draw, (24, y, width - 24, y + 34), fill=PANEL_ALT, accent=CYAN)
+        view_part = f"当前视图：{filter_label}（{len(shown)} 名）" if filter_label else f"当前展示：{len(shown)} 名"
+        counts_part = ""
+        if total_count is not None:
+            six_n = six_count if six_count is not None else 0
+            five_n = five_count if five_count is not None else 0
+            counts_part = f"总计 {total_count} 名干员（6★ {six_n} / 5★ {five_n}）"
+        draw.text((40, y + 9), view_part, font=get_font(15), fill=TEXT)
+        if counts_part:
+            draw.text((width - 40, y + 9), counts_part, font=get_font(15), fill=YELLOW, anchor="rt")
+        y += summary_h
 
     if not shown:
         draw_panel(draw, (24, y, width - 24, y + 110), accent=CYAN)
@@ -261,24 +288,85 @@ def render_profile_card(nickname: str, level: str, chars: list[dict[str, Any]]) 
         draw_footer(draw, width, height)
         return image_to_png_bytes(img)
 
-    col_w = (width - 80) // 3
+    col_w = (width - 48 - 32) // 3
+    avatar_map = avatars or {}
+    text_max_w = col_w - 118
     for idx, ch in enumerate(shown):
         col = idx % 3
         row = idx // 3
         x0 = 24 + col * (col_w + 16)
-        y0 = y + row * 114
+        y0 = y + row * (card_h + row_gap)
         rarity = int(ch.get("rarity", 5) or 5)
         r_color = RARITY_COLORS.get(rarity, CYAN)
-        draw_panel(draw, (x0, y0, x0 + col_w, y0 + 100), accent=r_color)
-        name = str(ch.get("name", "未知干员"))
-        lv = ch.get("level", "?")
-        potential = ch.get("potential", 0)
-        weapon = str(ch.get("weapon", "-"))
-        draw.text((x0 + 16, y0 + 10), f"{name}", font=get_font(21), fill=TEXT)
-        draw.text((x0 + 16, y0 + 40), f"★{rarity}  Lv.{lv}  潜能 {potential}", font=get_font(16), fill=r_color)
-        draw.text((x0 + 16, y0 + 66), f"武器: {weapon[:14]}", font=get_font(15), fill=MUTED)
+        draw_panel(draw, (x0, y0, x0 + col_w, y0 + card_h), accent=r_color)
 
-    draw_footer(draw, width, height, f"共展示 {len(shown)} 名干员")
+        # Left portrait/avatar slot (86 x 102)
+        ax0, ay0, ax1, ay1 = x0 + 10, y0 + 10, x0 + 96, y0 + card_h - 10
+        draw.rectangle((ax0, ay0, ax1, ay1), fill=PANEL_ALT, outline=r_color, width=1)
+        av_url = str(ch.get("avatar_url") or "")
+        av_bytes = avatar_map.get(av_url) or avatar_map.get(str(ch.get("name") or ""))
+        pasted = False
+        if av_bytes:
+            try:
+                with Image.open(io.BytesIO(av_bytes)) as av_raw:
+                    fitted = ImageOps.fit(
+                        av_raw.convert("RGBA"),
+                        (ax1 - ax0 - 2, ay1 - ay0 - 2),
+                        method=Image.Resampling.LANCZOS,
+                        centering=(0.5, 0.2),
+                    )
+                    img.paste(fitted, (ax0 + 1, ay0 + 1), fitted)
+                    pasted = True
+            except Exception:
+                pasted = False
+
+        name = str(ch.get("name", "未知干员"))
+        if not pasted:
+            initial = (name[:1] or "?").upper()
+            draw.text(
+                ((ax0 + ax1) // 2, (ay0 + ay1) // 2),
+                initial,
+                font=get_font(34),
+                fill=r_color,
+                anchor="mm",
+            )
+
+        tx = x0 + 108
+        lv = ch.get("level", "?")
+        potential = int(ch.get("potential", 0) or 0)
+        evolve = int(ch.get("evolve_phase", 0) or 0)
+        weapon = str(ch.get("weapon", "-"))
+        w_lv = int(ch.get("weapon_level", 0) or 0)
+
+        name_line = wrap_text_px(draw, name, get_font(20), text_max_w)[0]
+        draw.text((tx, y0 + 10), name_line, font=get_font(20), fill=TEXT)
+        draw.text(
+            (tx, y0 + 38),
+            f"{'★' * min(rarity, 6)}  Lv.{lv}",
+            font=get_font(15),
+            fill=r_color,
+        )
+
+        meta_parts: list[str] = []
+        if evolve > 0:
+            meta_parts.append(f"精{evolve}")
+        meta_parts.append(f"潜能{potential}")
+        ep = "/".join(p for p in (str(ch.get("element") or ""), str(ch.get("profession") or "")) if p)
+        if ep:
+            meta_parts.append(ep)
+        meta_line = wrap_text_px(draw, " · ".join(meta_parts), get_font(14), text_max_w)[0]
+        draw.text((tx, y0 + 64), meta_line, font=get_font(14), fill=CYAN)
+
+        wpn_txt = f"武器: {weapon}" + (f" Lv.{w_lv}" if w_lv > 0 else "")
+        wpn_line = wrap_text_px(draw, wpn_txt, get_font(14), text_max_w)[0]
+        draw.text((tx, y0 + 90), wpn_line, font=get_font(14), fill=MUTED)
+
+    footer_msg = (
+        f"共展示 {len(shown)} 名干员 | 发送 /面板 5星 或 /面板 全部 查看更多"
+        if total_count is not None
+        else f"共展示 {len(shown)} 名干员"
+    )
+    draw_footer(draw, width, height, footer_msg)
     return image_to_png_bytes(img)
 
 

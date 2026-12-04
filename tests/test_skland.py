@@ -5,12 +5,14 @@ from __future__ import annotations
 import asyncio
 import hashlib
 import hmac
+import io
 from pathlib import Path
 from unittest.mock import AsyncMock
 
 import aiohttp
 import pytest
 from aiohttp import test_utils, web
+from PIL import Image
 
 from si_bot.config import Settings
 from si_bot.db import Database
@@ -509,5 +511,140 @@ async def test_skland_indie_hard_monument_and_crisis_contract_endpoints(
                 await router.handle_event(ev)
                 assert api.send_image.await_count == 1
                 assert bytes(api.send_image.await_args.args[2]).startswith(b"\x89PNG")
+    finally:
+        await db.close()
+
+
+async def test_skland_profile_shows_all_six_stars_filters_five_stars_and_renders_avatars(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    avatar_buf = io.BytesIO()
+    Image.new("RGBA", (128, 128), (244, 208, 63, 255)).save(avatar_buf, format="PNG")
+    avatar_png = avatar_buf.getvalue()
+
+    rendered_counts: list[int] = []
+    orig_render = skland_plugin.render_profile_card
+
+    def _spy_render(*args: object, **kwargs: object) -> bytes:
+        chars = kwargs.get("chars") if "chars" in kwargs else args[2]
+        assert isinstance(chars, list)
+        rendered_counts.append(len(chars))
+        return orig_render(*args, **kwargs)  # type: ignore[arg-type]
+
+    monkeypatch.setattr(skland_plugin, "render_profile_card", _spy_render)
+
+    async def handle_card(request: web.Request) -> web.Response:
+        base_url = f"http://{request.host}"
+        chars = []
+        for i in range(1, 16):  # 15 six-star operators (> old 12 limit)
+            chars.append(
+                {
+                    "id": f"c6_{i}",
+                    "level": 80 + (i % 10),
+                    "potentialLevel": i % 6,
+                    "evolvePhase": 3,
+                    "charData": {
+                        "name": f"六星干员{i}",
+                        "rarity": {"value": 6},
+                        "profession": {"value": "辅助"},
+                        "property": {"value": "寒冷"},
+                        "avatarRtUrl": f"{base_url}/avatar/c6_{i}.png",
+                    },
+                    "weapon": {"level": 90, "weaponData": {"name": "专武"}},
+                }
+            )
+        for i in range(1, 4):  # 3 five-star operators
+            chars.append(
+                {
+                    "id": f"c5_{i}",
+                    "level": 60,
+                    "potentialLevel": 1,
+                    "evolvePhase": 2,
+                    "charData": {
+                        "name": f"五星干员{i}",
+                        "rarity": {"value": 5},
+                        "avatarSqUrl": f"{base_url}/avatar/c5_{i}.png",
+                    },
+                    "weapon": {"level": 60, "weaponData": {"name": "制式武器"}},
+                }
+            )
+        chars.append(
+            {
+                "id": "c4_1",
+                "level": 40,
+                "charData": {"name": "四星干员1", "rarity": {"value": 4}},
+                "weapon": {"weaponData": {"name": "初始武器"}},
+            }
+        )
+        return web.json_response(
+            {
+                "code": 0,
+                "data": {
+                    "detail": {
+                        "base": {"name": "面板管理员", "level": 55, "roleId": "EF_PROF"},
+                        "dungeon": {"curStamina": 100, "maxStamina": 240, "maxTs": 0},
+                        "chars": chars,
+                    }
+                },
+            }
+        )
+
+    async def handle_avatar(_request: web.Request) -> web.Response:
+        return web.Response(body=avatar_png, content_type="image/png")
+
+    app = web.Application()
+    app.router.add_get("/api/v1/game/endfield/card/detail", handle_card)
+    app.router.add_get("/avatar/{name}", handle_avatar)
+
+    cache_dir = tmp_path / "cache"
+    db = Database(tmp_path / "profile.db")
+    await db.connect()
+    try:
+        await db.upsert_skland_account(
+            user_openid="U_PROF",
+            hg_token="HG",
+            cred="CRED_P",
+            sign_token="SIGN_P",
+            role_id="EF_PROF",
+            server_id="1",
+            nickname="面板管理员",
+            auto_signin=True,
+        )
+        async with test_utils.TestServer(app) as server:
+            async with aiohttp.ClientSession() as session:
+                client = SklandClient(session)
+                client.ZONAI_BASE = str(server.make_url("")).rstrip("/")  # type: ignore[misc]
+
+                api = AsyncMock(spec=QQRestClient)
+                api.send_image = AsyncMock(return_value={})
+                api.send_text = AsyncMock(return_value={})
+                router = BotRouter(
+                    api=api,
+                    db=db,
+                    settings=Settings(DB_PATH=tmp_path / "profile.db", CACHE_DIR=cache_dir),
+                    services={"skland": client},
+                )
+                scheduler = DailyScheduler("Asia/Shanghai")
+                skland_plugin.register_skland_plugin(router, scheduler)
+
+                for idx, cmd in enumerate(("/面板", "/面板 5星", "/面板 仅5星", "/面板 全部"), start=1):
+                    ev = MessageEvent.from_dispatch(
+                        "GROUP_AT_MESSAGE_CREATE",
+                        {
+                            "id": f"m_p_{idx}",
+                            "content": cmd,
+                            "group_openid": "G_PROF",
+                            "author": {"member_openid": "U_PROF"},
+                        },
+                    )
+                    assert ev is not None
+                    await router.handle_event(ev)
+
+                assert rendered_counts == [15, 18, 3, 19]
+                assert api.send_image.await_count == 4
+                for call in api.send_image.await_args_list:
+                    assert bytes(call.args[2]).startswith(b"\x89PNG")
+                # Avatars persisted to disk cache
+                assert len(list((cache_dir / "skland_avatars").glob("*.img"))) == 18
     finally:
         await db.close()
