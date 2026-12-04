@@ -20,8 +20,8 @@ _SPACESHIP_ROOM_NAMES: dict[int, str] = {
     0: "总控中枢",
     1: "制造舱",
     2: "培养舱",
-    3: "会客厅",
-    5: "线索交换",
+    3: "会客室(展示区)",
+    5: "会客室",
 }
 _SPACESHIP_ROOM_ORDER: dict[int, int] = {0: 0, 5: 1, 1: 2, 2: 3, 3: 4}
 _ROMAN_NUMS: tuple[str, ...] = ("I", "II", "III", "IV", "V", "VI")
@@ -743,7 +743,12 @@ class SklandClient:
                     staff_members = []
                     staff_count = int(staff_raw or 0)
                 status_text = str(
-                    rm.get("status") or ("运转中" if staff_count > 0 else "空闲中")
+                    rm.get("status")
+                    or (
+                        "运转中"
+                        if staff_count > 0
+                        else ("展示中" if rt == 3 else "空闲中")
+                    )
                 )
                 rooms_list.append(
                     {

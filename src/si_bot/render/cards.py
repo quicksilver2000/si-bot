@@ -1134,7 +1134,10 @@ def render_spaceship_card(
             font=get_font(19),
             fill=YELLOW if is_hub else TEXT,
         )
-        status_str = str(rm.get("status") or ("运转中" if rm.get("staff_count", 0) else "空闲中"))
+        status_str = str(
+            rm.get("status")
+            or ("运转中" if rm.get("staff_count", 0) else ("展示中" if "展示" in rm_name else "空闲中"))
+        )
         status_col = GREEN if rm.get("staff_count", 0) else MUTED
         draw.text(
             (width - 42, y + 14),
@@ -1201,7 +1204,13 @@ def render_spaceship_card(
                 )
         else:
             if not rm.get("staff_count"):
-                draw.text((42, y + 36), "当前无驻守干员", font=get_font(13), fill=MUTED)
+                is_showcase = "展示" in rm_name
+                draw.text(
+                    (42, y + 36),
+                    "展示区：陈列履历 / 武器 / 奖章，不驻守干员" if is_showcase else "当前无驻守干员",
+                    font=get_font(13),
+                    fill=MUTED,
+                )
 
         y += room_h + 12
 

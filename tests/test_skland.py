@@ -761,11 +761,11 @@ async def test_skland_spaceship_parses_room_types_hub_level_and_staff_avatars(
                 assert ship["control_level"] == 5
                 assert [r["name"] for r in ship["rooms"]] == [
                     "总控中枢",
-                    "线索交换",
+                    "会客室",
                     "制造舱 I",
                     "制造舱 II",
                     "培养舱",
-                    "会客厅",
+                    "会客室(展示区)",
                 ]
                 assert ship["total_staff"] == 2
                 staff_names = [m["name"] for r in ship["rooms"] for m in r["staff"]]
