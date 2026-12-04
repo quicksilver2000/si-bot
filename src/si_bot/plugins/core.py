@@ -107,22 +107,31 @@ def register_core_plugin(router: BotRouter) -> None:
         planner = ctx.services["planner"]
 
         await ctx.reply_text("正在从 GitHub 同步 EndfieldData 游戏表与 EFSIM 拼图预设，请稍候...")
+        lines: list[str] = ["数据同步结果："]
         try:
             gd_stats = await gamedata.sync_from_github(
                 session, ctx.settings.endfield_data_api_base
             )
             added_recipes = planner.merge_recipes(gamedata.get_synced_recipes())
-            puzzle_cnt = await puzzle.sync_from_github(session, ctx.settings.efsim_api_base)
-            await ctx.reply_text(
-                "数据同步完成！\n"
-                f"• 干员: {gd_stats['operators']} | 武器: {gd_stats['weapons']} | 套装: {gd_stats['equip_suits']}\n"
-                f"• 物品: {gd_stats['items']} | 淤积点: {gd_stats['essence_zones']} | 新增合成配方: {added_recipes}\n"
-                f"• 电路拼图预设: {puzzle_cnt} 条"
+            lines.append(
+                f"• EndfieldData 成功：干员 {gd_stats['operators']} | 武器 {gd_stats['weapons']} "
+                f"| 套装 {gd_stats['equip_suits']} | 物品 {gd_stats['items']} "
+                f"| 淤积点 {gd_stats['essence_zones']} | 新增配方 {added_recipes}"
             )
         except Exception as exc:
-            logger.exception("Data update sync failed")
+            logger.exception("EndfieldData sync failed")
             detail = str(exc) or type(exc).__name__
-            await ctx.reply_text(f"同步失败（已保留现有本地数据）：{detail}")
+            lines.append(f"• EndfieldData 同步失败（保留现有数据）：{detail}")
+
+        try:
+            puzzle_cnt = await puzzle.sync_from_github(session, ctx.settings.efsim_api_base)
+            lines.append(f"• EFSIM 拼图预设成功：{puzzle_cnt} 条")
+        except Exception as exc:
+            logger.exception("EFSIM sync failed")
+            detail = str(exc) or type(exc).__name__
+            lines.append(f"• EFSIM 同步失败（保留现有数据）：{detail}")
+
+        await ctx.reply_text("\n".join(lines))
 
     @router.command(
         "whoami",

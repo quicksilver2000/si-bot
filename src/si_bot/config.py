@@ -39,7 +39,7 @@ class Settings(BaseSettings):
         alias="ENDFIELD_DATA_API_BASE",
     )
     efsim_api_base: str = Field(
-        default="https://raw.githubusercontent.com/HetmesAskalana/efsim/main/public",
+        default="https://raw.githubusercontent.com/HetmesAskalana/efsim/master/public",
         alias="EFSIM_API_BASE",
     )
     announcement_api_url: str = Field(
