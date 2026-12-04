@@ -1,0 +1,159 @@
+{
+  "machines": {
+    "采矿机": {"power": 15},
+    "精炼炉": {"power": 20},
+    "研磨机": {"power": 25},
+    "配件机": {"power": 30},
+    "塑形机": {"power": 35},
+    "灌装机": {"power": 40},
+    "装配机": {"power": 45},
+    "封装机": {"power": 50},
+    "发电站": {"power": -200}
+  },
+  "raw_items": [
+    "源石矿",
+    "紫晶矿",
+    "蓝铁矿",
+    "砂叶",
+    "荞花",
+    "清水"
+  ],
+  "recipes": [
+    {
+      "output": "源石粉末",
+      "output_qty": 1,
+      "time_sec": 2,
+      "machine": "研磨机",
+      "aliases": ["源石粉"],
+      "inputs": {"源石矿": 1}
+    },
+    {
+      "output": "紫晶纤维",
+      "output_qty": 1,
+      "time_sec": 2,
+      "machine": "精炼炉",
+      "aliases": ["紫晶锭"],
+      "inputs": {"紫晶矿": 1}
+    },
+    {
+      "output": "蓝铁块",
+      "output_qty": 1,
+      "time_sec": 2,
+      "machine": "精炼炉",
+      "aliases": ["蓝铁锭"],
+      "inputs": {"蓝铁矿": 1}
+    },
+    {
+      "output": "砂叶粉末",
+      "output_qty": 2,
+      "time_sec": 2,
+      "machine": "研磨机",
+      "aliases": ["砂叶粉"],
+      "inputs": {"砂叶": 1}
+    },
+    {
+      "output": "紫晶零件",
+      "output_qty": 1,
+      "time_sec": 2,
+      "machine": "配件机",
+      "aliases": [],
+      "inputs": {"紫晶纤维": 1}
+    },
+    {
+      "output": "铁制零件",
+      "output_qty": 1,
+      "time_sec": 2,
+      "machine": "配件机",
+      "aliases": ["蓝铁零件"],
+      "inputs": {"蓝铁块": 1}
+    },
+    {
+      "output": "紫晶瓶",
+      "output_qty": 1,
+      "time_sec": 2,
+      "machine": "塑形机",
+      "aliases": [],
+      "inputs": {"紫晶纤维": 2}
+    },
+    {
+      "output": "铁制瓶",
+      "output_qty": 1,
+      "time_sec": 2,
+      "machine": "塑形机",
+      "aliases": ["蓝铁瓶"],
+      "inputs": {"蓝铁块": 2}
+    },
+    {
+      "output": "晶体外壳",
+      "output_qty": 1,
+      "time_sec": 4,
+      "machine": "塑形机",
+      "aliases": [],
+      "inputs": {"紫晶纤维": 2, "源石粉末": 1}
+    },
+    {
+      "output": "密致源石粉",
+      "output_qty": 1,
+      "time_sec": 4,
+      "machine": "研磨机",
+      "aliases": ["高纯源石粉"],
+      "inputs": {"源石粉末": 2, "砂叶粉末": 1}
+    },
+    {
+      "output": "初级源石电池",
+      "output_qty": 1,
+      "time_sec": 10,
+      "machine": "封装机",
+      "aliases": ["低容谷地电池", "小电池"],
+      "inputs": {"紫晶零件": 5, "源石粉末": 10}
+    },
+    {
+      "output": "中级源石电池",
+      "output_qty": 1,
+      "time_sec": 10,
+      "machine": "封装机",
+      "aliases": ["中容谷地电池", "中电池"],
+      "inputs": {"铁制零件": 10, "源石粉末": 15}
+    },
+    {
+      "output": "高级源石电池",
+      "output_qty": 1,
+      "time_sec": 10,
+      "machine": "封装机",
+      "aliases": ["高容谷地电池", "大电池"],
+      "inputs": {"铁制零件": 10, "密致源石粉": 10}
+    },
+    {
+      "output": "荞花胶囊",
+      "output_qty": 1,
+      "time_sec": 10,
+      "machine": "灌装机",
+      "aliases": ["荞愈胶囊", "回血药"],
+      "inputs": {"紫晶瓶": 10, "荞花": 5}
+    },
+    {
+      "output": "工业爆炸物",
+      "output_qty": 1,
+      "time_sec": 10,
+      "machine": "装配机",
+      "aliases": ["炸药", "爆破物"],
+      "inputs": {"紫晶零件": 5, "密致源石粉": 5}
+    },
+    {
+      "output": "紫晶装备原件",
+      "output_qty": 1,
+      "time_sec": 10,
+      "machine": "装配机",
+      "aliases": ["紫晶原件"],
+      "inputs": {"紫晶纤维": 5, "晶体外壳": 2}
+    },
+    {
+      "output": "蓝铁装备原件",
+      "output_qty": 1,
+      "time_sec": 10,
+      "machine": "装配机",
+      "aliases": ["蓝铁原件"],
+      "inputs": {"蓝铁块": 5, "铁制零件": 5, "晶体外壳": 2}
+    }
+  ]
+}

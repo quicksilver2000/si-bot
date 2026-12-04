@@ -1,0 +1,294 @@
+"""Skland plugin: QR/Token binding, daily auto-signin, stamina note, and operator card."""
+
+from __future__ import annotations
+
+import asyncio
+import logging
+from datetime import datetime
+from typing import Any
+
+from si_bot.config import resolve_tz
+from si_bot.db import Database
+from si_bot.framework import BotRouter, CommandContext, DailyScheduler
+from si_bot.integrations import SklandClient, SklandError
+from si_bot.render import render_note_card, render_profile_card, render_qr_card
+
+logger = logging.getLogger(__name__)
+
+_ACTIVE_QR_TASKS: dict[str, asyncio.Task[None]] = {}
+
+
+async def _bind_with_hg_token(
+    db: Database,
+    skland: SklandClient,
+    user_openid: str,
+    hg_token: str,
+) -> dict[str, str]:
+    cred, sign_token = await skland.exchange_token_to_cred(hg_token)
+    binding = await skland.get_endfield_binding(cred, sign_token)
+    await db.upsert_skland_account(
+        user_openid=user_openid,
+        hg_token=hg_token,
+        cred=cred,
+        sign_token=sign_token,
+        role_id=binding["role_id"],
+        server_id=binding["server_id"],
+        nickname=binding["nickname"],
+        auto_signin=True,
+    )
+    return binding
+
+
+async def _with_cred_refresh(
+    db: Database,
+    skland: SklandClient,
+    acct: dict[str, Any],
+    coro_factory: Any,
+) -> Any:
+    """Execute a Skland call and refresh cred once if expired."""
+    try:
+        return await coro_factory(acct["cred"], acct["sign_token"])
+    except SklandError:
+        if not acct.get("hg_token"):
+            raise
+        cred, sign_token = await skland.exchange_token_to_cred(acct["hg_token"])
+        await db.update_skland_creds(acct["user_openid"], cred, sign_token)
+        return await coro_factory(cred, sign_token)
+
+
+def register_skland_plugin(router: BotRouter, scheduler: DailyScheduler) -> None:
+    """Register Skland Endfield commands and daily auto-signin job."""
+
+    async def _daily_signin_job() -> None:
+        skland: SklandClient | None = router.services.get("skland")  # type: ignore[assignment]
+        if skland is None:
+            return
+        today = datetime.now(resolve_tz(router.settings.tz)).strftime("%Y-%m-%d")
+        accounts = await router.db.list_auto_signin_accounts()
+        ok_cnt = 0
+        for acct in accounts:
+            if acct.get("last_signin_date") == today:
+                continue
+            try:
+                await _with_cred_refresh(
+                    router.db,
+                    skland,
+                    acct,
+                    lambda c, s, a=acct: skland.endfield_attendance(
+                        c, s, role_id=a["role_id"], server_id=a["server_id"]
+                    ),
+                )
+                await router.db.mark_signed_today(acct["user_openid"], today)
+                ok_cnt += 1
+            except Exception as exc:
+                logger.warning(
+                    "Auto signin failed for %s: %s", acct["user_openid"][:8], exc
+                )
+            await asyncio.sleep(1.0)
+        logger.info("Daily Skland auto-signin finished: %d/%d succeeded", ok_cnt, len(accounts))
+
+    scheduler.add_daily_job(
+        "skland_auto_signin",
+        router.settings.signin_cron_hour,
+        router.settings.signin_cron_minute,
+        _daily_signin_job,
+    )
+
+    @router.command(
+        "bind",
+        aliases=("绑定", "扫码绑定"),
+        usage="/绑定 [Token]",
+        summary="森空岛扫码绑定或传入通行证 Token 绑定",
+        category="森空岛终端",
+    )
+    async def cmd_bind(ctx: CommandContext) -> None:
+        skland: SklandClient = ctx.services["skland"]
+        if ctx.raw_args:
+            try:
+                binding = await _bind_with_hg_token(
+                    ctx.db, skland, ctx.event.user_openid, ctx.raw_args.strip()
+                )
+            except SklandError as exc:
+                await ctx.reply_text(f"绑定失败：{exc}")
+                return
+            await ctx.reply_text(
+                f"绑定成功！管理员 [{binding['nickname']}] (UID: {binding['role_id']}) 已开启每日自动签到。"
+            )
+            return
+
+        # Cancel prior QR task for same user if still running
+        old_task = _ACTIVE_QR_TASKS.pop(ctx.event.user_openid, None)
+        if old_task and not old_task.done():
+            old_task.cancel()
+
+        try:
+            scan_id, scan_url = await skland.create_scan_login()
+        except SklandError as exc:
+            await ctx.reply_text(f"获取扫码二维码失败：{exc}")
+            return
+
+        qr_png = render_qr_card(
+            scan_url,
+            "森空岛账号扫码绑定",
+            "请在 3 分钟内使用森空岛 APP 扫码确认授权（请勿让他人扫你的码）",
+        )
+        await ctx.reply_image(qr_png)
+
+        async def _poll_qr() -> None:
+            try:
+                for _ in range(60):  # 60 * 3s = 180s
+                    await asyncio.sleep(3.0)
+                    status, scan_code = await skland.check_scan_status(scan_id)
+                    if scan_code:
+                        hg_token = await skland.get_token_by_scan_code(scan_code)
+                        binding = await _bind_with_hg_token(
+                            ctx.db, skland, ctx.event.user_openid, hg_token
+                        )
+                        await ctx.reply_text(
+                            f"扫码绑定成功！欢迎管理员 [{binding['nickname']}]，已默认开启每日自动签到。"
+                        )
+                        return
+                    if status not in (0, 1):
+                        await ctx.reply_text("绑定二维码已过期或被取消，请重新发送 /绑定。")
+                        return
+                await ctx.reply_text("扫码超时（3 分钟内未确认），请重新发送 /绑定。")
+            except asyncio.CancelledError:
+                return
+            except Exception as exc:
+                logger.warning("QR poll failed: %s", exc)
+                await ctx.reply_text(f"扫码绑定过程异常：{exc}")
+            finally:
+                _ACTIVE_QR_TASKS.pop(ctx.event.user_openid, None)
+
+        _ACTIVE_QR_TASKS[ctx.event.user_openid] = asyncio.create_task(_poll_qr())
+
+    @router.command(
+        "unbind",
+        aliases=("解绑",),
+        usage="/解绑",
+        summary="解除当前账号的森空岛绑定信息",
+        category="森空岛终端",
+    )
+    async def cmd_unbind(ctx: CommandContext) -> None:
+        deleted = await ctx.db.delete_skland_account(ctx.event.user_openid)
+        if deleted:
+            await ctx.reply_text("已解除当前账号的森空岛绑定并清除本地凭证。")
+        else:
+            await ctx.reply_text("你尚未绑定森空岛账号。")
+
+    @router.command(
+        "signin",
+        aliases=("签到",),
+        usage="/签到",
+        summary="立即执行一次终末地森空岛每日签到",
+        category="森空岛终端",
+    )
+    async def cmd_signin(ctx: CommandContext) -> None:
+        acct = await ctx.db.get_skland_account(ctx.event.user_openid)
+        if not acct:
+            await ctx.reply_text("请先发送 /绑定 完成森空岛账号绑定。")
+            return
+        skland: SklandClient = ctx.services["skland"]
+        try:
+            res = await _with_cred_refresh(
+                ctx.db,
+                skland,
+                acct,
+                lambda c, s: skland.endfield_attendance(
+                    c, s, role_id=acct["role_id"], server_id=acct["server_id"]
+                ),
+            )
+            today = datetime.now().strftime("%Y-%m-%d")
+            await ctx.db.mark_signed_today(acct["user_openid"], today)
+            rewards = "、".join(res["rewards"])
+            await ctx.reply_text(f"[{acct['nickname']}] 终末地签到成功！获得：{rewards}")
+        except SklandError as exc:
+            await ctx.reply_text(f"签到失败：{exc}")
+
+    @router.command(
+        "autosign",
+        aliases=("自动签到",),
+        usage="/自动签到 <开|关>",
+        summary="开启或关闭每日定时自动签到",
+        category="森空岛终端",
+    )
+    async def cmd_autosign(ctx: CommandContext) -> None:
+        arg = ctx.args[0] if ctx.args else ""
+        if arg not in {"开", "关", "on", "off"}:
+            await ctx.reply_text("用法：/自动签到 开  或  /自动签到 关")
+            return
+        enabled = arg in {"开", "on"}
+        ok = await ctx.db.set_auto_signin(ctx.event.user_openid, enabled)
+        if not ok:
+            await ctx.reply_text("请先使用 /绑定 绑定森空岛账号。")
+            return
+        await ctx.reply_text(f"每日自动签到已{'开启' if enabled else '关闭'}。")
+
+    @router.command(
+        "note",
+        aliases=("便签", "理智"),
+        usage="/便签",
+        summary="生成终末地实时理智与日常便签卡片",
+        category="森空岛终端",
+    )
+    async def cmd_note(ctx: CommandContext) -> None:
+        acct = await ctx.db.get_skland_account(ctx.event.user_openid)
+        if not acct:
+            await ctx.reply_text("请先发送 /绑定 完成森空岛账号绑定。")
+            return
+        skland: SklandClient = ctx.services["skland"]
+        try:
+            card_data = await _with_cred_refresh(
+                ctx.db,
+                skland,
+                acct,
+                lambda c, s: skland.get_endfield_card(
+                    c, s, role_id=acct["role_id"], server_id=acct["server_id"]
+                ),
+            )
+        except SklandError as exc:
+            await ctx.reply_text(f"获取实时便签失败：{exc}")
+            return
+
+        png = render_note_card(
+            nickname=card_data["nickname"],
+            role_id=card_data["role_id"],
+            stamina=card_data["stamina"],
+            max_stamina=card_data["max_stamina"],
+            recover_text=card_data["recover_text"],
+            extra_items=card_data["extra_items"],
+        )
+        await ctx.reply_image(png)
+
+    @router.command(
+        "profile",
+        aliases=("面板", "角色", "干员"),
+        usage="/面板",
+        summary="生成当前绑定账号的干员练度面板图",
+        category="森空岛终端",
+    )
+    async def cmd_profile(ctx: CommandContext) -> None:
+        acct = await ctx.db.get_skland_account(ctx.event.user_openid)
+        if not acct:
+            await ctx.reply_text("请先发送 /绑定 完成森空岛账号绑定。")
+            return
+        skland: SklandClient = ctx.services["skland"]
+        try:
+            card_data = await _with_cred_refresh(
+                ctx.db,
+                skland,
+                acct,
+                lambda c, s: skland.get_endfield_card(
+                    c, s, role_id=acct["role_id"], server_id=acct["server_id"]
+                ),
+            )
+        except SklandError as exc:
+            await ctx.reply_text(f"获取干员面板失败：{exc}")
+            return
+
+        png = render_profile_card(
+            nickname=card_data["nickname"],
+            level=card_data["level"],
+            chars=card_data["chars"],
+        )
+        await ctx.reply_image(png)

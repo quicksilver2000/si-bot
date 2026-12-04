@@ -1,0 +1,31 @@
+services:
+  si-bot:
+    image: ghcr.io/quicksilver2000/si-bot:latest
+    container_name: si-bot
+    restart: unless-stopped
+    env_file:
+      - .env
+    environment:
+      - TZ=Asia/Shanghai
+      - DB_PATH=/app/data/si_bot.db
+      - RECIPES_PATH=/app/data/recipes.json
+    volumes:
+      - ./data:/app/data
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
+
+  # 可选：启用 Endfield-MCP 侧车（启动命令: docker compose --profile mcp up -d）
+  # 启用后请在 .env 中设置 ENDFIELD_MCP_URL=http://endfield-mcp:3000/mcp
+  endfield-mcp:
+    profiles: ["mcp"]
+    image: oven/bun:1-slim
+    container_name: endfield-mcp
+    restart: unless-stopped
+    working_dir: /app
+    command: >
+      sh -c "bunx --yes github:3aKHP/Endfield-MCP --transport http --port 3000"
+    ports:
+      - "127.0.0.1:3000:3000"
