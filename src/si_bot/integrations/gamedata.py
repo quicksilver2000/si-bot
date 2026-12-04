@@ -181,7 +181,12 @@ class EndfieldDataStore:
         raw = self.data.get("battle_tags")
         return {str(k): str(v) for k, v in raw.items() if v} if isinstance(raw, dict) else {}
 
-    def find_weapon_essence_spots(self, query: str) -> dict[str, Any] | None:
+    def find_weapon_essence_spots(
+        self,
+        query: str,
+        *,
+        exclude_weapon_id: str = "",
+    ) -> dict[str, Any] | None:
         """Resolve weapon's 3 essence stats, matching farming zones, and co-farmable weapons."""
         gems: dict[str, dict[str, Any]] = self.data.get("gems") or {}
         weapons: dict[str, dict[str, Any]] = self.data.get("weapons") or {}
@@ -199,11 +204,20 @@ class EndfieldDataStore:
             # Allow searching directly by Chinese stat name (e.g., "力量 攻击 爆发")
             parts = [p.strip().lower() for p in query.replace("+", " ").split() if p.strip()]
             for p in parts:
+                matched_id: str | None = None
                 for tag_id, g_info in gems.items():
-                    if p in tag_id.lower() or p in str(g_info.get("name", "")).lower():
-                        if tag_id not in tag_keys:
-                            tag_keys.append(tag_id)
+                    g_name = str(g_info.get("name", "")).lower()
+                    if p == tag_id.lower() or p == g_name:
+                        matched_id = tag_id
                         break
+                if matched_id is None:
+                    for tag_id, g_info in gems.items():
+                        g_name = str(g_info.get("name", "")).lower()
+                        if p in tag_id.lower() or p in g_name:
+                            matched_id = tag_id
+                            break
+                if matched_id is not None and matched_id not in tag_keys:
+                    tag_keys.append(matched_id)
 
         if not tag_keys:
             return None
@@ -213,6 +227,7 @@ class EndfieldDataStore:
             for t in tag_keys
         ]
         tag_set = set(tag_keys)
+        exclude_id = str((weapon or {}).get("id") or exclude_weapon_id or "")
 
         matched_zones: list[dict[str, Any]] = []
         for z in zones:
@@ -224,7 +239,7 @@ class EndfieldDataStore:
             if tag_set.issubset(zone_all):
                 co_weapons: list[str] = []
                 for w in weapons.values():
-                    if weapon and w.get("id") == weapon.get("id"):
+                    if exclude_id and str(w.get("id") or "") == exclude_id:
                         continue
                     w_tags = {
                         x.strip()
@@ -448,29 +463,6 @@ class EndfieldDataStore:
                     "desc": _resolve_i18n(c.get("charDesc") or c.get("desc"), i18n, ""),
                 }
 
-        weapons_out: dict[str, dict[str, Any]] = {}
-        if isinstance(wpn_tbl, dict):
-            for wid, w in wpn_tbl.items():
-                if not isinstance(w, dict):
-                    continue
-                wtype = w.get("weaponType", 0)
-                weapons_out[wid] = {
-                    "id": wid,
-                    "name": _resolve_i18n(
-                        w.get("weaponName") or w.get("name"),
-                        i18n,
-                        _resolve_i18n(w.get("engName"), i18n, wid),
-                    ),
-                    "eng_name": _resolve_i18n(w.get("engName"), i18n, wid),
-                    "rarity": int(w.get("rarity", 4) or 4),
-                    "max_lv": int(w.get("maxLv", 90) or 90),
-                    "weapon_type": _WEAPON_TYPE_MAP.get(int(wtype), str(wtype))
-                    if isinstance(wtype, int)
-                    else str(wtype),
-                    "gem_tag_key": wpn_to_gem_key.get(wid, ""),
-                    "desc": _resolve_i18n(w.get("weaponDesc"), i18n, ""),
-                }
-
         items_out: dict[str, dict[str, Any]] = {}
         item_name_by_id: dict[str, str] = {}
         if isinstance(item_tbl, dict):
@@ -485,6 +477,29 @@ class EndfieldDataStore:
                     "rarity": int(it.get("rarity", 1) or 1),
                     "item_type": str(it.get("type", "道具")),
                     "desc": _resolve_i18n(it.get("desc") or it.get("decoDesc"), i18n, ""),
+                }
+
+        weapons_out: dict[str, dict[str, Any]] = {}
+        if isinstance(wpn_tbl, dict):
+            for wid, w in wpn_tbl.items():
+                if not isinstance(w, dict):
+                    continue
+                wtype = w.get("weaponType", 0)
+                weapons_out[wid] = {
+                    "id": wid,
+                    "name": _resolve_i18n(
+                        w.get("weaponName") or w.get("name"),
+                        i18n,
+                        item_name_by_id.get(wid) or _resolve_i18n(w.get("engName"), i18n, wid),
+                    ),
+                    "eng_name": _resolve_i18n(w.get("engName"), i18n, wid),
+                    "rarity": int(w.get("rarity", 4) or 4),
+                    "max_lv": int(w.get("maxLv", 90) or 90),
+                    "weapon_type": _WEAPON_TYPE_MAP.get(int(wtype), str(wtype))
+                    if isinstance(wtype, int)
+                    else str(wtype),
+                    "gem_tag_key": wpn_to_gem_key.get(wid, ""),
+                    "desc": _resolve_i18n(w.get("weaponDesc"), i18n, ""),
                 }
 
         suits_out: dict[str, dict[str, Any]] = {}
@@ -530,7 +545,8 @@ class EndfieldDataStore:
                             term_to_tag.get(str(t), str(t)) for t in (z.get("secAttrTermIds") or [])
                         ],
                         "skill_terms": [
-                            term_to_tag.get(str(t), str(t)) for t in (z.get("skillAttrTermIds") or [])
+                            term_to_tag.get(str(t), str(t))
+                            for t in (z.get("skillTermIds") or z.get("skillAttrTermIds") or [])
                         ],
                     }
                 )

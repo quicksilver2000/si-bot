@@ -86,9 +86,15 @@ def register_wiki_plugin(router: BotRouter) -> None:
             await ctx.reply_text(f"未找到武器：{ctx.raw_args}（可尝试 /数据更新 同步最新词条）")
             return
 
-        essence = store.find_weapon_essence_spots(str(wpn.get("name", ctx.raw_args)))
-        if essence is None and wpn.get("gem_tag_key"):
-            essence = store.find_weapon_essence_spots(str(wpn["gem_tag_key"]).replace("+", " "))
+        wid = str(wpn.get("id") or "")
+        essence = store.find_weapon_essence_spots(wid) if wid else None
+        if essence is None or not essence.get("zones"):
+            essence = store.find_weapon_essence_spots(str(wpn.get("name", ctx.raw_args)))
+        if (essence is None or not essence.get("zones")) and wpn.get("gem_tag_key"):
+            essence = store.find_weapon_essence_spots(
+                str(wpn["gem_tag_key"]).replace("+", " "),
+                exclude_weapon_id=wid,
+            )
         await ctx.reply_image(render_weapon_card(wpn, essence, icon_bytes=icon_bytes))
 
     @router.command(

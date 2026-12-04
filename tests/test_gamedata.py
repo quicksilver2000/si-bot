@@ -50,6 +50,11 @@ async def test_sync_from_github_compiles_compact_cache(tmp_path: Path) -> None:
             "107": "枢纽区测试点",
             "108": "精炼炉",
             "109": "寒冷附着",
+            "110": "光荣记忆",
+            "111": "暴击率提升",
+            "112": "终结技充能",
+            "113": "治疗加成",
+            "114": "治愈",
         },
         "CharBattleTagTable.json": {
             "tag_09": {"id": 109, "text": ""},
@@ -71,23 +76,47 @@ async def test_sync_from_github_compiles_compact_cache(tmp_path: Path) -> None:
                 "rarity": 5,
                 "maxLv": 90,
                 "weaponType": 2,
-            }
+            },
+            # Real EndfieldData has no weaponName; Chinese name lives in ItemTable.json
+            "wpn_sword_0017": {
+                "engName": {"id": 0, "text": "Glorious Memory"},
+                "rarity": 6,
+                "maxLv": 90,
+                "weaponType": 1,
+            },
         },
         "EquipTable.json": {"eq_1": {"name": {"id": 0, "text": "轻超域护甲"}}},
         "EquipSuitTable.json": {"suit_1": {"suitName": {"id": 103, "text": ""}, "equipList": ["eq_1"]}},
-        "ItemTable.json": {"item_ore": {"name": {"id": 104, "text": ""}, "rarity": 2, "type": "材料"}},
+        "ItemTable.json": {
+            "item_ore": {"name": {"id": 104, "text": ""}, "rarity": 2, "type": "材料"},
+            "wpn_sword_0017": {"name": {"id": 110, "text": ""}, "rarity": 6, "type": "武器"},
+        },
         "GemTable.json": {
             "gat_agi": {"gemTermId": "gat_agi", "tagId": "attr_agi", "tagName": {"id": 105, "text": ""}, "termType": 0},
             "gat_atk": {"gemTermId": "gat_atk", "tagId": "attr_atk", "tagName": {"id": 106, "text": ""}, "termType": 1},
+            "gat_cri": {"gemTermId": "gat_cri", "tagId": "attr_crirate", "tagName": {"id": 111, "text": ""}, "termType": 1},
+            "gat_aheal": {"gemTermId": "gat_aheal", "tagId": "attr_heal", "tagName": {"id": 113, "text": ""}, "termType": 1},
+            "gst_ult": {"gemTermId": "gst_ult", "tagId": "ult", "tagName": {"id": 112, "text": ""}, "termType": 2},
+            "gst_heal": {"gemTermId": "gst_heal", "tagId": "heal", "tagName": {"id": 114, "text": ""}, "termType": 2},
         },
-        "GemTagIdTable.json": {"attr_agi": "gat_agi", "attr_atk": "gat_atk"},
-        "GemTagKeyToWeaponTable.json": {"attr_agi+attr_atk": {"list": ["wpn_test"]}},
+        "GemTagIdTable.json": {
+            "attr_agi": "gat_agi",
+            "attr_atk": "gat_atk",
+            "attr_crirate": "gat_cri",
+            "attr_heal": "gat_aheal",
+            "ult": "gst_ult",
+            "heal": "gst_heal",
+        },
+        "GemTagKeyToWeaponTable.json": {
+            "attr_agi+attr_atk": {"list": ["wpn_test"]},
+            "attr_agi+attr_crirate+ult": {"list": ["wpn_sword_0017"]},
+        },
         "WorldEnergyPointGroupTable.json": {
             "gp_1": {
                 "gameGroupName": {"id": 107, "text": ""},
                 "primAttrTermIds": ["gat_agi"],
-                "secAttrTermIds": ["gat_atk"],
-                "skillAttrTermIds": [],
+                "secAttrTermIds": ["gat_atk", "gat_cri", "gat_aheal"],
+                "skillTermIds": ["gst_ult", "gst_heal"],
             }
         },
         "FactoryBuildingTable.json": {"mc_1": {"name": {"id": 108, "text": ""}}},
@@ -115,13 +144,27 @@ async def test_sync_from_github_compiles_compact_cache(tmp_path: Path) -> None:
             stats = await store.sync_from_github(session, str(server.make_url("/TableCfg")))
 
     assert stats["operators"] == 1
-    assert stats["weapons"] == 1
+    assert stats["weapons"] == 2
     assert stats["essence_zones"] == 1
     assert (cache_dir / "gamedata_index.json").is_file()
     assert store.find_operator("佩丽卡") is not None
     assert store.get_battle_tags()["tag_09"] == "寒冷附着"
+
+    glorious = store.find_weapon("光荣记忆")
+    assert glorious is not None
+    assert glorious["id"] == "wpn_sword_0017"
+    assert glorious["name"] == "光荣记忆"
+
     esp = store.find_weapon_essence_spots("协议手杖")
     assert esp is not None and len(esp["zones"]) == 1
+
+    esp_glorious = store.find_weapon_essence_spots("光荣记忆")
+    assert esp_glorious is not None and len(esp_glorious["zones"]) == 1
+
+    esp_heal = store.find_weapon_essence_spots("attr_agi attr_heal heal")
+    assert esp_heal is not None
+    assert [t["tag_id"] for t in esp_heal["tags"]] == ["attr_agi", "attr_heal", "heal"]
+    assert len(esp_heal["zones"]) == 1
 
 
 async def test_fetch_table_timeout_gives_descriptive_error(tmp_path: Path) -> None:
