@@ -242,3 +242,58 @@ def test_overseas_proxy_routing_keeps_qq_skland_cn_and_lan_direct() -> None:
         is None
     )
     assert proxy_for_url("https://api.github.com/repos/x", "") is None
+
+
+async def test_status_and_update_data_require_super_admin(tmp_path: Path) -> None:
+    db = Database(tmp_path / "admin_only.db")
+    await db.connect()
+    try:
+        api = AsyncMock(spec=QQRestClient)
+        api.send_text = AsyncMock(return_value={})
+        api.send_image = AsyncMock(return_value={})
+
+        # 1. Empty BOT_ADMIN_OPENIDS rejects both commands
+        router_no_admin = BotRouter(
+            api=api,
+            db=db,
+            settings=Settings(DB_PATH=tmp_path / "admin_only.db", BOT_ADMIN_OPENIDS=""),
+        )
+        register_core_plugin(router_no_admin)
+        for cmd in ("/状态", "/数据更新"):
+            ev = MessageEvent.from_dispatch(
+                "GROUP_AT_MESSAGE_CREATE",
+                {"id": f"m_{cmd}", "content": cmd, "group_openid": "G1", "author": {"member_openid": "U_NORMAL"}},
+            )
+            assert ev is not None
+            await router_no_admin.handle_event(ev)
+        assert api.send_image.await_count == 0
+        assert api.send_text.await_count == 2
+        assert "权限不足" in api.send_text.await_args.args[2]
+
+        # 2. Configured BOT_ADMIN_OPENIDS rejects non-admin and allows super admin
+        api.send_text.reset_mock()
+        api.send_image.reset_mock()
+        router_with_admin = BotRouter(
+            api=api,
+            db=db,
+            settings=Settings(DB_PATH=tmp_path / "admin_only.db", BOT_ADMIN_OPENIDS="U_SUPER"),
+        )
+        register_core_plugin(router_with_admin)
+
+        ev_non = MessageEvent.from_dispatch(
+            "GROUP_AT_MESSAGE_CREATE",
+            {"id": "m_non", "content": "/数据更新", "group_openid": "G1", "author": {"member_openid": "U_NORMAL"}},
+        )
+        assert ev_non is not None
+        await router_with_admin.handle_event(ev_non)
+        assert "仅超级管理员" in api.send_text.await_args.args[2]
+
+        ev_super = MessageEvent.from_dispatch(
+            "GROUP_AT_MESSAGE_CREATE",
+            {"id": "m_sup", "content": "/状态", "group_openid": "G1", "author": {"member_openid": "U_SUPER"}},
+        )
+        assert ev_super is not None
+        await router_with_admin.handle_event(ev_super)
+        assert api.send_image.await_count == 1
+    finally:
+        await db.close()

@@ -34,6 +34,15 @@ def _read_rss_mb() -> str:
     return "轻量运行中"
 
 
+def _require_super_admin(ctx: CommandContext) -> str | None:
+    admins = ctx.settings.admin_openid_set
+    if not admins:
+        return "权限不足：请先发送 /我的ID 获取 OpenID，并填入 docker-compose.yml 的 BOT_ADMIN_OPENIDS。"
+    if ctx.event.user_openid not in admins:
+        return "权限不足：仅超级管理员可执行该指令。"
+    return None
+
+
 def register_core_plugin(router: BotRouter) -> None:
     """Register core help and protocol status commands."""
 
@@ -53,10 +62,13 @@ def register_core_plugin(router: BotRouter) -> None:
         "status",
         aliases=("状态", "协议核心"),
         usage="/状态",
-        summary="查看机器人与 NAS 运行状态面板",
+        summary="查看机器人与 NAS 运行状态面板（仅超管）",
         category="系统核心",
     )
     async def cmd_status(ctx: CommandContext) -> None:
+        if err := _require_super_admin(ctx):
+            await ctx.reply_text(err)
+            return
         db_stats = await ctx.db.get_stats()
         ai_svc = ctx.services.get("ai_wiki")
         llm_status = ctx.settings.llm_model if getattr(ai_svc, "enabled", False) else "未配置"
@@ -80,10 +92,13 @@ def register_core_plugin(router: BotRouter) -> None:
         "update_data",
         aliases=("数据更新", "同步数据", "更新数据"),
         usage="/数据更新",
-        summary="从 EndfieldData 与 EFSIM 同步最新游戏与拼图数据",
+        summary="从 EndfieldData 与 EFSIM 同步最新游戏与拼图数据（仅超管）",
         category="系统核心",
     )
     async def cmd_update_data(ctx: CommandContext) -> None:
+        if err := _require_super_admin(ctx):
+            await ctx.reply_text(err)
+            return
         session = ctx.services["http_session"]
         gamedata = ctx.services["gamedata"]
         puzzle = ctx.services["puzzle"]
