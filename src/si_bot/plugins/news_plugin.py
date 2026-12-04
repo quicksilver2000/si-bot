@@ -38,11 +38,18 @@ def register_news_plugin(router: BotRouter) -> None:
     @router.command(
         "calendar",
         aliases=("日历查询", "日历", "活动", "calendar"),
-        usage="/日历查询",
-        summary="查看终末地当前活动日历与剩余天数",
+        usage="/日历查询 [刷新]",
+        summary="获取终末地官方最新活动日历图（支持 刷新 强制更新）",
         category="资讯与活动",
     )
     async def cmd_calendar(ctx: CommandContext) -> None:
         news: EndfieldNewsClient = ctx.services["news"]
+        force_refresh = bool(
+            ctx.args and ctx.args[0].strip().lower() in {"刷新", "refresh", "update"}
+        )
+        official_img = await news.fetch_official_calendar_image(force_refresh=force_refresh)
+        if official_img:
+            await ctx.reply_image(official_img)
+            return
         events = await news.fetch_calendar()
         await ctx.reply_image(render_calendar_card(events))

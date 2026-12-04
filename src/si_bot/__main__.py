@@ -88,6 +88,7 @@ async def build_app(settings: Settings | None = None) -> BotApplication:
         gamedata=gamedata,
         announcement_url=cfg.announcement_api_url,
         tz_name=cfg.tz,
+        cache_dir=cfg.cache_dir,
     )
     warfarin = WarfarinWikiClient(
         session=session,

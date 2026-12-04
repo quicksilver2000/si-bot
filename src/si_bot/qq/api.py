@@ -27,6 +27,8 @@ def strip_urls(text: str) -> str:
 def _compress_image_if_needed(image_bytes: bytes, file_name: str) -> tuple[bytes, str]:
     """Ensure uploaded image stays comfortably under QQ's 5MB binary file_data limit."""
     if len(image_bytes) <= _MAX_BINARY_UPLOAD_BYTES:
+        if image_bytes.startswith(b"\xff\xd8\xff") and file_name.lower().endswith(".png"):
+            return image_bytes, "card.jpg"
         return image_bytes, file_name
 
     with Image.open(io.BytesIO(image_bytes)) as img:

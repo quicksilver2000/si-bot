@@ -2,24 +2,31 @@
 
 from __future__ import annotations
 
+import io
 import random
 from pathlib import Path
 from unittest.mock import AsyncMock
 
 import aiohttp
 from aiohttp import test_utils, web
+from PIL import Image
 
 from si_bot.config import Settings, proxy_for_url
 from si_bot.db import Database
 from si_bot.framework import BotRouter, CommandContext
 from si_bot.integrations.gacha import simulate_pulls
 from si_bot.integrations.gamedata import EndfieldDataStore
-from si_bot.integrations.news import EndfieldNewsClient
+from si_bot.integrations.news import (
+    EndfieldNewsClient,
+    parse_official_calendar_urls,
+)
 from si_bot.integrations.production import ProductionPlanner
 from si_bot.integrations.puzzle import PuzzleStore
 from si_bot.integrations.skland import SklandClient
 from si_bot.plugins.core import register_core_plugin
+from si_bot.plugins.news_plugin import register_news_plugin
 from si_bot.qq import MessageEvent, QQRestClient
+from si_bot.qq.api import _compress_image_if_needed
 
 
 def test_gacha_simulator_80_and_120_guarantees() -> None:
@@ -295,5 +302,161 @@ async def test_status_and_update_data_require_super_admin(tmp_path: Path) -> Non
         assert ev_super is not None
         await router_with_admin.handle_event(ev_super)
         assert api.send_image.await_count == 1
+    finally:
+        await db.close()
+
+
+def _make_solid_image(size: tuple[int, int], color: tuple[int, int, int], fmt: str) -> bytes:
+    buf = io.BytesIO()
+    Image.new("RGB", size, color).save(buf, format=fmt)
+    return buf.getvalue()
+
+
+async def test_official_calendar_parse_stitch_and_cache(tmp_path: Path) -> None:
+    title_bytes = _make_solid_image((1000, 200), (240, 200, 30), "PNG")
+    timeline_bytes = _make_solid_image((1000, 40), (220, 220, 220), "PNG")
+    content_bytes = _make_solid_image((960, 600), (250, 250, 250), "JPEG")
+
+    html_hits = 0
+    img_hits = 0
+    fail_site = False
+
+    async def handle_site(_req: web.Request) -> web.Response:
+        nonlocal html_hits
+        if fail_site:
+            return web.Response(status=500, text="server error")
+        html_hits += 1
+        body = (
+            '<html><body><div id="calendar">'
+            '<img class="t" src="/static/title.png" alt="calendar.title"/>'
+            '<img alt="calendar.timeline" src="/static/timeline.png"/>'
+            '<img src="/static/content.jpg" alt="calendar.content"/>'
+            "</div></body></html>"
+        )
+        return web.Response(text=body, content_type="text/html")
+
+    async def handle_title(_req: web.Request) -> web.Response:
+        nonlocal img_hits
+        img_hits += 1
+        return web.Response(body=title_bytes, content_type="image/png")
+
+    async def handle_timeline(_req: web.Request) -> web.Response:
+        nonlocal img_hits
+        img_hits += 1
+        return web.Response(body=timeline_bytes, content_type="image/png")
+
+    async def handle_content(_req: web.Request) -> web.Response:
+        nonlocal img_hits
+        img_hits += 1
+        return web.Response(body=content_bytes, content_type="image/jpeg")
+
+    parsed = parse_official_calendar_urls(
+        '<img alt="calendar.content" src="/a/c.jpg"><img src="/a/t.png" alt="calendar.title">',
+        "https://endfield.hypergryph.com/",
+    )
+    assert parsed["content"] == "https://endfield.hypergryph.com/a/c.jpg"
+    assert parsed["title"] == "https://endfield.hypergryph.com/a/t.png"
+
+    app = web.Application()
+    app.router.add_get("/", handle_site)
+    app.router.add_get("/static/title.png", handle_title)
+    app.router.add_get("/static/timeline.png", handle_timeline)
+    app.router.add_get("/static/content.jpg", handle_content)
+
+    cache_dir = tmp_path / "cache"
+    store = EndfieldDataStore(cache_dir)
+    db = Database(tmp_path / "cal.db")
+    await db.connect()
+    try:
+        async with test_utils.TestServer(app) as server:
+            site_url = str(server.make_url("/"))
+            async with aiohttp.ClientSession() as session:
+                client = EndfieldNewsClient(
+                    session,
+                    store,
+                    "",
+                    cache_dir=cache_dir,
+                    official_site_url=site_url,
+                )
+                img1 = await client.fetch_official_calendar_image()
+                assert img1 is not None
+                with Image.open(io.BytesIO(img1)) as out:
+                    assert out.format == "JPEG"
+                    # 192 (title scaled 1000->960) + 40 (timeline) + 600 (content) + 44 (footer)
+                    assert out.size == (960, 876)
+                assert (cache_dir / "official_calendar.jpg").is_file()
+                assert (cache_dir / "official_calendar_meta.json").is_file()
+                assert html_hits == 1
+                assert img_hits == 3
+
+                _, eff_name = _compress_image_if_needed(img1, "card.png")
+                assert eff_name == "card.jpg"
+
+                # Within TTL -> neither HTML nor images fetched
+                img2 = await client.fetch_official_calendar_image()
+                assert img2 == img1
+                assert html_hits == 1
+                assert img_hits == 3
+
+                # Expire TTL with same URLs -> HTML checked, image downloads skipped
+                client._cached_calendar_at = 0.0
+                img3 = await client.fetch_official_calendar_image()
+                assert img3 == img1
+                assert html_hits == 2
+                assert img_hits == 3
+
+                # /日历查询 sends official image via router
+                api = AsyncMock(spec=QQRestClient)
+                api.send_image = AsyncMock(return_value={})
+                api.send_text = AsyncMock(return_value={})
+                router = BotRouter(
+                    api=api,
+                    db=db,
+                    settings=Settings(DB_PATH=tmp_path / "cal.db"),
+                    services={"news": client},
+                )
+                register_news_plugin(router)
+
+                ev = MessageEvent.from_dispatch(
+                    "GROUP_AT_MESSAGE_CREATE",
+                    {
+                        "id": "m_cal",
+                        "content": "/日历查询",
+                        "group_openid": "G1",
+                        "author": {"member_openid": "U1"},
+                    },
+                )
+                assert ev is not None
+                await router.handle_event(ev)
+                assert api.send_image.await_count == 1
+                assert api.send_image.await_args.args[2] == img1
+
+                # Fresh client when official site fails (HTTP 500) -> fallback to rendered PNG card
+                fail_site = True
+                cold_client = EndfieldNewsClient(
+                    session,
+                    store,
+                    "",
+                    cache_dir=tmp_path / "empty_cache",
+                    official_site_url=site_url,
+                )
+                assert await cold_client.fetch_official_calendar_image() is None
+
+                api.send_image.reset_mock()
+                router.services["news"] = cold_client
+                ev2 = MessageEvent.from_dispatch(
+                    "GROUP_AT_MESSAGE_CREATE",
+                    {
+                        "id": "m_cal_fb",
+                        "content": "/日历查询",
+                        "group_openid": "G1",
+                        "author": {"member_openid": "U1"},
+                    },
+                )
+                assert ev2 is not None
+                await router.handle_event(ev2)
+                assert api.send_image.await_count == 1
+                fallback_bytes = api.send_image.await_args.args[2]
+                assert fallback_bytes.startswith(b"\x89PNG")
     finally:
         await db.close()
