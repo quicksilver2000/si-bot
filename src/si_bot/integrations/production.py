@@ -20,13 +20,14 @@ class ProductionPlanner:
         self.load()
 
     def load(self) -> None:
-        """Load recipes from configured path or fallback bundled dataset."""
-        path = self.recipes_path
-        if not path.is_file():
-            fallback = Path(__file__).resolve().parents[3] / "data" / "recipes.json"
-            if fallback.is_file():
-                path = fallback
-        if not path.is_file():
+        """Load recipes from configured path, Docker image defaults, or bundled dataset."""
+        candidates = [
+            self.recipes_path,
+            Path("/app/defaults/recipes.json"),
+            Path(__file__).resolve().parents[3] / "data" / "recipes.json",
+        ]
+        path = next((p for p in candidates if p.is_file()), None)
+        if path is None:
             return
 
         data = json.loads(path.read_text(encoding="utf-8"))

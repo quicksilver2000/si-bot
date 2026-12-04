@@ -15,6 +15,8 @@ from si_bot.framework import BotRouter, CommandContext
 from si_bot.integrations.gacha import simulate_pulls
 from si_bot.integrations.gamedata import EndfieldDataStore
 from si_bot.integrations.news import EndfieldNewsClient
+from si_bot.integrations.production import ProductionPlanner
+from si_bot.integrations.puzzle import PuzzleStore
 from si_bot.integrations.skland import SklandClient
 from si_bot.qq import MessageEvent, QQRestClient
 
@@ -166,3 +168,17 @@ async def test_news_and_group_module_toggle_blocking(tmp_path: Path) -> None:
         assert "已关闭" in api.send_text.await_args.args[2]
     finally:
         await db.close()
+
+
+def test_empty_nas_data_volume_falls_back_to_bundled_defaults(tmp_path: Path) -> None:
+    empty_data = tmp_path / "empty_nas_data"
+    empty_data.mkdir()
+
+    planner = ProductionPlanner(empty_data / "recipes.json")
+    assert "初级源石电池" in planner.recipes
+
+    store = EndfieldDataStore(empty_data / "cache")
+    assert store.find_operator("莱万汀") is not None
+
+    puzzle = PuzzleStore(empty_data / "cache")
+    assert puzzle.find_preset("V40001-1") is not None

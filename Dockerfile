@@ -35,7 +35,7 @@ RUN apt-get update \
     && useradd --system --gid botuser --create-home botuser
 
 COPY --from=builder /opt/venv /opt/venv
-COPY data /app/data
+COPY data /app/defaults
 
 RUN mkdir -p /app/data/cache \
     && chown -R botuser:botuser /app

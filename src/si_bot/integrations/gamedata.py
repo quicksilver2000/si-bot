@@ -77,9 +77,15 @@ class EndfieldDataStore:
         self.load()
 
     def load(self) -> None:
-        """Load compiled cache if available, otherwise fall back to bundled seed data."""
-        target = self.cache_file if self.cache_file.is_file() else self.seed_path
-        if target.is_file():
+        """Load compiled cache if available, otherwise fall back to Docker defaults or bundled seed."""
+        candidates = [
+            self.cache_file,
+            self.seed_path,
+            Path("/app/defaults/seed_gamedata.json"),
+            Path(__file__).resolve().parents[3] / "data" / "seed_gamedata.json",
+        ]
+        target = next((p for p in candidates if p.is_file()), None)
+        if target is not None:
             self.data = json.loads(target.read_text(encoding="utf-8"))
         else:
             self.data = {

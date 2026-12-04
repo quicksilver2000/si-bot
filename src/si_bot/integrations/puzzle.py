@@ -223,8 +223,15 @@ class PuzzleStore:
         self.load()
 
     def load(self) -> None:
-        target = self.cache_file if self.cache_file.is_file() else self.seed_path
-        if target.is_file():
+        """Load synced puzzle cache if available, otherwise fall back to Docker defaults or bundled seed."""
+        candidates = [
+            self.cache_file,
+            self.seed_path,
+            Path("/app/defaults/seed_puzzles.json"),
+            Path(__file__).resolve().parents[3] / "data" / "seed_puzzles.json",
+        ]
+        target = next((p for p in candidates if p.is_file()), None)
+        if target is not None:
             raw = json.loads(target.read_text(encoding="utf-8"))
             self.pieces = raw.get("pieces") or {}
             self.presets = raw.get("presets") or {}

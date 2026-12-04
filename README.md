@@ -84,22 +84,30 @@ ghcr.io/quicksilver2000/si-bot:latest
 
 > 若 GHCR 仓库为私有，请先在 GitHub Package 设置为 Public，或在 NAS 上执行 `docker login ghcr.io`。
 
-### 3. 在家用 ARM64 NAS 上使用 Docker Compose 启动
-在 NAS 上新建目录（例如 `/volume1/docker/si-bot`），上传本仓库的 `docker-compose.yml` 与 `.env.example`（重命名为 `.env` 并填写 `QQ_APP_ID`、`QQ_CLIENT_SECRET` 等配置）：
+### 3. 在家用 ARM64 NAS 上使用 Docker Compose 单文件部署
+
+**无需克隆仓库，也无需单独准备 `.env` 文件**：直接把本仓库的 [docker-compose.yml](docker-compose.yml) 导入 NAS（群晖 Container Manager / 飞牛 / 极空间 / 绿联等 Docker Compose 管理面板），在 `environment` 中填好 `QQ_APP_ID` 与 `QQ_CLIENT_SECRET` 即可直接拉取镜像启动：
+
+```yaml
+    environment:
+      QQ_APP_ID: "你的AppID"
+      QQ_CLIENT_SECRET: "你的AppSecret"
+      QQ_SANDBOX: "false"
+```
+
+如果使用 NAS SSH 终端，也只需保存这一份 `docker-compose.yml` 后执行：
 
 ```bash
-mkdir -p data
-cp .env.example .env
-# 编辑 .env 填入 QQ_APP_ID 和 QQ_CLIENT_SECRET
-
 docker compose pull
 docker compose up -d
 docker compose logs -f si-bot
 ```
 
-启动后可在 QQ 群内 `@机器人 /数据更新`，即可在线同步最新 `EndfieldData` 游戏数据与 `EFSIM` 拼图库到 `./data/cache/`。
+> 镜像已将默认配方与基础游戏/拼图数据内置在 `/app/defaults`，`/app/data` 默认使用 Docker 命名卷 `si-bot-data` 持久化 SQLite 数据库与 `/数据更新` 缓存，开箱即用。
 
-如需同时启用 `Endfield-MCP` 侧车服务，在 `.env` 中设置 `ENDFIELD_MCP_URL=http://endfield-mcp:3000/mcp` 并使用：
+启动后在 QQ 群里 `@机器人 /数据更新`，即可在线同步最新 `EndfieldData` 游戏数据与 `EFSIM` 拼图库。
+
+如需同时启用 `Endfield-MCP` 侧车服务，将 `docker-compose.yml` 中 `ENDFIELD_MCP_URL` 设为 `http://endfield-mcp:3000/mcp` 并使用：
 
 ```bash
 docker compose --profile mcp up -d

@@ -3,22 +3,44 @@ services:
     image: ghcr.io/quicksilver2000/si-bot:latest
     container_name: si-bot
     restart: unless-stopped
-    env_file:
-      - .env
     environment:
-      - TZ=Asia/Shanghai
-      - DB_PATH=/app/data/si_bot.db
-      - RECIPES_PATH=/app/data/recipes.json
+      # === 必填：QQ 开放平台机器人凭证（https://q.qq.com -> 开发设置） ===
+      QQ_APP_ID: "你的AppID"
+      QQ_CLIENT_SECRET: "你的AppSecret"
+      QQ_SANDBOX: "false" # 仅在沙箱测试时改 true，平时填 false
+
+      # === 基础运行配置 ===
+      TZ: "Asia/Shanghai"
+      SIGNIN_CRON_HOUR: "8" # 每日森空岛自动签到（小时）
+      SIGNIN_CRON_MINUTE: "15" # 每日森空岛自动签到（分钟）
+      COMMAND_PREFIXES: "/,!"
+      BOT_ADMIN_OPENIDS: "" # 可选：超级管理员 user_openid，多个逗号分隔
+      LOG_LEVEL: "INFO"
+
+      # === 持久化路径（镜像内置默认数据在 /app/defaults，/app/data 仅存数据库与同步缓存） ===
+      DB_PATH: "/app/data/si_bot.db"
+      RECIPES_PATH: "/app/data/recipes.json"
+      CACHE_DIR: "/app/data/cache"
+
+      # === 可选：AI 百科问答（不填也可正常使用其余全部 20+ 指令） ===
+      LLM_BASE_URL: "https://api.openai.com/v1"
+      LLM_API_KEY: ""
+      LLM_MODEL: "gpt-4o-mini"
+      ENDFIELD_MCP_URL: "" # 若下方启用 mcp 侧车，可填 http://endfield-mcp:3000/mcp
+
+      # === 可选：跑商截图 OCR 识别接口 ===
+      OCR_API_URL: ""
     volumes:
-      - ./data:/app/data
+      # 默认使用 Docker 命名卷（自动继承权限，无需手动建目录）
+      # 如果想挂载到 NAS 宿主机目录，可改为例如: - /volume1/docker/si-bot/data:/app/data
+      - si-bot-data:/app/data
     logging:
       driver: json-file
       options:
         max-size: "10m"
         max-file: "3"
 
-  # 可选：启用 Endfield-MCP 侧车（启动命令: docker compose --profile mcp up -d）
-  # 启用后请在 .env 中设置 ENDFIELD_MCP_URL=http://endfield-mcp:3000/mcp
+  # 可选：启用 Endfield-MCP 侧车（命令: docker compose --profile mcp up -d）
   endfield-mcp:
     profiles: ["mcp"]
     image: oven/bun:1-slim
@@ -29,3 +51,6 @@ services:
       sh -c "bunx --yes github:3aKHP/Endfield-MCP --transport http --port 3000"
     ports:
       - "127.0.0.1:3000:3000"
+
+volumes:
+  si-bot-data:
