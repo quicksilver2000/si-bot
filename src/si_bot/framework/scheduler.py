@@ -18,6 +18,7 @@ class DailyScheduler:
     def __init__(self, tz_name: str = "Asia/Shanghai") -> None:
         self._tz = resolve_tz(tz_name)
         self._jobs: list[tuple[str, int, int, Callable[[], Awaitable[None]]]] = []
+        self._startup_jobs: list[tuple[str, float, Callable[[], Awaitable[None]]]] = []
         self._tasks: list[asyncio.Task[None]] = []
         self._stop = asyncio.Event()
 
@@ -31,8 +32,21 @@ class DailyScheduler:
         """Schedule `callback` daily at `hour:minute`."""
         self._jobs.append((name, hour, minute, callback))
 
+    def add_startup_job(
+        self,
+        name: str,
+        callback: Callable[[], Awaitable[None]],
+        *,
+        delay_sec: float = 10.0,
+    ) -> None:
+        """Schedule a one-shot background job shortly after scheduler startup."""
+        self._startup_jobs.append((name, max(0.0, delay_sec), callback))
+
     def start(self) -> None:
-        """Start background timer tasks for all registered daily jobs."""
+        """Start background timer tasks for all registered daily and startup jobs."""
+        for name, delay_sec, cb in self._startup_jobs:
+            task = asyncio.create_task(self._run_startup(name, delay_sec, cb))
+            self._tasks.append(task)
         for name, hour, minute, cb in self._jobs:
             task = asyncio.create_task(self._run_loop(name, hour, minute, cb))
             self._tasks.append(task)
@@ -52,6 +66,25 @@ class DailyScheduler:
         if target <= now:
             target += timedelta(days=1)
         return max((target - now).total_seconds(), 1.0)
+
+    async def _run_startup(
+        self,
+        name: str,
+        delay_sec: float,
+        callback: Callable[[], Awaitable[None]],
+    ) -> None:
+        if delay_sec > 0:
+            try:
+                await asyncio.wait_for(self._stop.wait(), timeout=delay_sec)
+                return
+            except TimeoutError:
+                pass
+        if self._stop.is_set():
+            return
+        try:
+            await callback()
+        except Exception:
+            logger.exception("Startup job '%s' failed", name)
 
     async def _run_loop(
         self,

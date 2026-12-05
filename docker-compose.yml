@@ -14,6 +14,9 @@ services:
       TZ: "Asia/Shanghai"
       SIGNIN_CRON_HOUR: "8" # 每日森空岛自动签到（小时）
       SIGNIN_CRON_MINUTE: "15" # 每日森空岛自动签到（分钟）
+      AUTO_SYNC_GAMEDATA: "true" # 每日自动同步 EndfieldData 游戏数据与 EFSIM 拼图预设
+      GAMEDATA_SYNC_CRON_HOUR: "5" # 每日游戏数据自动同步（小时）
+      GAMEDATA_SYNC_CRON_MINUTE: "30" # 每日游戏数据自动同步（分钟）
       COMMAND_PREFIXES: "/,!"
       BOT_ADMIN_OPENIDS: "" # 可选：超级管理员 user_openid，多个逗号分隔
       AUTO_SYNC_MENU_PANEL: "true" # 启动时自动初始化QQ单聊自定义菜单与群/单聊斜杠指令面板

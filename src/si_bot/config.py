@@ -52,6 +52,12 @@ class Settings(BaseSettings):
 
     signin_cron_hour: int = Field(default=8, ge=0, le=23, alias="SIGNIN_CRON_HOUR")
     signin_cron_minute: int = Field(default=15, ge=0, le=59, alias="SIGNIN_CRON_MINUTE")
+    auto_sync_gamedata: bool = Field(default=True, alias="AUTO_SYNC_GAMEDATA")
+    gamedata_sync_cron_hour: int = Field(default=5, ge=0, le=23, alias="GAMEDATA_SYNC_CRON_HOUR")
+    gamedata_sync_cron_minute: int = Field(default=30, ge=0, le=59, alias="GAMEDATA_SYNC_CRON_MINUTE")
+    gamedata_sync_max_age_hours: int = Field(
+        default=24, ge=1, le=720, alias="GAMEDATA_SYNC_MAX_AGE_HOURS"
+    )
 
     llm_base_url: str = Field(default="https://api.openai.com/v1", alias="LLM_BASE_URL")
     llm_api_key: str = Field(default="", alias="LLM_API_KEY")

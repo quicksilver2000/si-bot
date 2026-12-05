@@ -2,10 +2,11 @@
 
 from __future__ import annotations
 
+import asyncio
 import io
 import random
 from pathlib import Path
-from unittest.mock import AsyncMock
+from unittest.mock import AsyncMock, MagicMock
 
 import aiohttp
 from aiohttp import test_utils, web
@@ -13,7 +14,7 @@ from PIL import Image
 
 from si_bot.config import Settings, proxy_for_url
 from si_bot.db import Database
-from si_bot.framework import BotRouter, CommandContext
+from si_bot.framework import BotRouter, CommandContext, DailyScheduler
 from si_bot.integrations.gacha import simulate_pulls
 from si_bot.integrations.gamedata import EndfieldDataStore
 from si_bot.integrations.news import (
@@ -458,5 +459,101 @@ async def test_official_calendar_parse_stitch_and_cache(tmp_path: Path) -> None:
                 assert api.send_image.await_count == 1
                 fallback_bytes = api.send_image.await_args.args[2]
                 assert fallback_bytes.startswith(b"\x89PNG")
+    finally:
+        await db.close()
+
+
+async def test_scheduled_gamedata_auto_sync_registration_and_execution(tmp_path: Path) -> None:
+    # 1. Disabled auto sync registers no jobs
+    db = Database(tmp_path / "sync_cfg.db")
+    await db.connect()
+    try:
+        api = AsyncMock(spec=QQRestClient)
+        scheduler_off = DailyScheduler("Asia/Shanghai")
+        router_off = BotRouter(
+            api=api,
+            db=db,
+            settings=Settings(DB_PATH=tmp_path / "sync_cfg.db", AUTO_SYNC_GAMEDATA=False),
+        )
+        register_core_plugin(router_off, scheduler_off)
+        assert scheduler_off._jobs == []
+        assert scheduler_off._startup_jobs == []
+
+        # 2. Enabled auto sync registers daily cron & startup catch-up job
+        gamedata = MagicMock()
+        gamedata.needs_sync.return_value = True
+        gamedata.sync_from_github = AsyncMock(
+            return_value={
+                "operators": 20,
+                "weapons": 40,
+                "equip_suits": 10,
+                "items": 100,
+                "essence_zones": 14,
+            }
+        )
+        gamedata.get_synced_recipes.return_value = {"recipes": []}
+
+        puzzle = MagicMock()
+        puzzle.sync_from_github = AsyncMock(return_value=12)
+
+        planner = MagicMock()
+        planner.merge_recipes.return_value = 3
+
+        scheduler_on = DailyScheduler("Asia/Shanghai")
+        router_on = BotRouter(
+            api=api,
+            db=db,
+            settings=Settings(
+                DB_PATH=tmp_path / "sync_cfg.db",
+                AUTO_SYNC_GAMEDATA=True,
+                GAMEDATA_SYNC_CRON_HOUR=4,
+                GAMEDATA_SYNC_CRON_MINUTE=45,
+            ),
+            services={
+                "http_session": object(),
+                "gamedata": gamedata,
+                "puzzle": puzzle,
+                "planner": planner,
+            },
+        )
+        register_core_plugin(router_on, scheduler_on)
+        assert len(scheduler_on._jobs) == 1
+        assert scheduler_on._jobs[0][:3] == ("gamedata_auto_sync", 4, 45)
+        assert len(scheduler_on._startup_jobs) == 1
+        assert scheduler_on._startup_jobs[0][0] == "gamedata_startup_sync"
+
+        # Verify startup job execution via DailyScheduler.add_startup_job
+        ran = asyncio.Event()
+        startup_cb = scheduler_on._startup_jobs[0][2]
+
+        async def _wrapped_startup() -> None:
+            await startup_cb()
+            ran.set()
+
+        test_sched = DailyScheduler("Asia/Shanghai")
+        test_sched.add_startup_job("fast_test_sync", _wrapped_startup, delay_sec=0.01)
+        test_sched.start()
+        try:
+            await asyncio.wait_for(ran.wait(), timeout=2.0)
+        finally:
+            await test_sched.stop()
+
+        gamedata.needs_sync.assert_called_once()
+        gamedata.sync_from_github.assert_awaited_once()
+        planner.merge_recipes.assert_called_once()
+        puzzle.sync_from_github.assert_awaited_once()
+
+        # Verify stopping before delay prevents startup job execution
+        cancelled_calls = 0
+
+        async def _never_run() -> None:
+            nonlocal cancelled_calls
+            cancelled_calls += 1
+
+        cancel_sched = DailyScheduler("Asia/Shanghai")
+        cancel_sched.add_startup_job("cancel_me", _never_run, delay_sec=5.0)
+        cancel_sched.start()
+        await cancel_sched.stop()
+        assert cancelled_calls == 0
     finally:
         await db.close()

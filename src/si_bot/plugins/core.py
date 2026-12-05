@@ -2,11 +2,15 @@
 
 from __future__ import annotations
 
+import asyncio
+import contextlib
 import logging
 import platform
 import time
+from typing import Any
 
-from si_bot.framework import BotRouter, CommandContext
+from si_bot.config import Settings
+from si_bot.framework import BotRouter, CommandContext, DailyScheduler
 from si_bot.render import render_help_card, render_status_card
 
 logger = logging.getLogger(__name__)
@@ -45,8 +49,102 @@ def _require_super_admin(ctx: CommandContext) -> str | None:
     return None
 
 
-def register_core_plugin(router: BotRouter) -> None:
-    """Register core help and protocol status commands."""
+async def sync_external_data(
+    services: dict[str, Any],
+    settings: Settings,
+    *,
+    lock: asyncio.Lock | None = None,
+) -> tuple[bool, list[str]]:
+    """Sync EndfieldData tables and EFSIM puzzle presets with optional concurrency lock."""
+    guard = lock if lock is not None else contextlib.nullcontext()
+    async with guard:
+        session = services["http_session"]
+        gamedata = services["gamedata"]
+        puzzle = services["puzzle"]
+        planner = services["planner"]
+
+        all_ok = True
+        lines: list[str] = ["数据同步结果："]
+        try:
+            gd_stats = await gamedata.sync_from_github(
+                session, settings.endfield_data_api_base
+            )
+            added_recipes = planner.merge_recipes(gamedata.get_synced_recipes())
+            lines.append(
+                f"• EndfieldData 成功：干员 {gd_stats['operators']} | 武器 {gd_stats['weapons']} "
+                f"| 套装 {gd_stats['equip_suits']} | 物品 {gd_stats['items']} "
+                f"| 淤积点 {gd_stats['essence_zones']} | 新增配方 {added_recipes}"
+            )
+        except Exception as exc:
+            all_ok = False
+            logger.exception("EndfieldData sync failed")
+            detail = str(exc) or type(exc).__name__
+            lines.append(f"• EndfieldData 同步失败（保留现有数据）：{detail}")
+
+        try:
+            puzzle_cnt = await puzzle.sync_from_github(session, settings.efsim_api_base)
+            lines.append(f"• EFSIM 拼图预设成功：{puzzle_cnt} 条")
+        except Exception as exc:
+            all_ok = False
+            logger.exception("EFSIM sync failed")
+            detail = str(exc) or type(exc).__name__
+            lines.append(f"• EFSIM 同步失败（保留现有数据）：{detail}")
+
+        return all_ok, lines
+
+
+def register_core_plugin(
+    router: BotRouter,
+    scheduler: DailyScheduler | None = None,
+) -> None:
+    """Register core help, status, manual/scheduled data sync commands."""
+    sync_lock = asyncio.Lock()
+
+    if scheduler is not None and router.settings.auto_sync_gamedata:
+
+        async def _scheduled_sync_job() -> None:
+            if sync_lock.locked():
+                logger.info("Game data sync already in progress, skipping scheduled run")
+                return
+            required_keys = ("http_session", "gamedata", "puzzle", "planner")
+            if not all(router.services.get(k) is not None for k in required_keys):
+                return
+            all_ok, lines = await sync_external_data(
+                router.services, router.settings, lock=sync_lock
+            )
+            summary = " | ".join(lines[1:])
+            if all_ok:
+                logger.info("Auto data sync finished: %s", summary)
+            else:
+                logger.warning("Auto data sync finished with errors: %s", summary)
+
+        async def _startup_sync_if_needed() -> None:
+            gamedata = router.services.get("gamedata")
+            if gamedata is None:
+                return
+            if not gamedata.needs_sync(router.settings.gamedata_sync_max_age_hours):
+                logger.info(
+                    "Game data cache is fresh, skipping startup sync (next daily sync %02d:%02d)",
+                    router.settings.gamedata_sync_cron_hour,
+                    router.settings.gamedata_sync_cron_minute,
+                )
+                return
+            logger.info(
+                "Game data cache is missing, stale, or outdated; running background startup sync..."
+            )
+            await _scheduled_sync_job()
+
+        scheduler.add_daily_job(
+            "gamedata_auto_sync",
+            router.settings.gamedata_sync_cron_hour,
+            router.settings.gamedata_sync_cron_minute,
+            _scheduled_sync_job,
+        )
+        scheduler.add_startup_job(
+            "gamedata_startup_sync",
+            _startup_sync_if_needed,
+            delay_sec=10.0,
+        )
 
     @router.command(
         "help",
@@ -101,36 +199,9 @@ def register_core_plugin(router: BotRouter) -> None:
         if err := _require_super_admin(ctx):
             await ctx.reply_text(err)
             return
-        session = ctx.services["http_session"]
-        gamedata = ctx.services["gamedata"]
-        puzzle = ctx.services["puzzle"]
-        planner = ctx.services["planner"]
 
         await ctx.reply_text("正在从 GitHub 同步 EndfieldData 游戏表与 EFSIM 拼图预设，请稍候...")
-        lines: list[str] = ["数据同步结果："]
-        try:
-            gd_stats = await gamedata.sync_from_github(
-                session, ctx.settings.endfield_data_api_base
-            )
-            added_recipes = planner.merge_recipes(gamedata.get_synced_recipes())
-            lines.append(
-                f"• EndfieldData 成功：干员 {gd_stats['operators']} | 武器 {gd_stats['weapons']} "
-                f"| 套装 {gd_stats['equip_suits']} | 物品 {gd_stats['items']} "
-                f"| 淤积点 {gd_stats['essence_zones']} | 新增配方 {added_recipes}"
-            )
-        except Exception as exc:
-            logger.exception("EndfieldData sync failed")
-            detail = str(exc) or type(exc).__name__
-            lines.append(f"• EndfieldData 同步失败（保留现有数据）：{detail}")
-
-        try:
-            puzzle_cnt = await puzzle.sync_from_github(session, ctx.settings.efsim_api_base)
-            lines.append(f"• EFSIM 拼图预设成功：{puzzle_cnt} 条")
-        except Exception as exc:
-            logger.exception("EFSIM sync failed")
-            detail = str(exc) or type(exc).__name__
-            lines.append(f"• EFSIM 同步失败（保留现有数据）：{detail}")
-
+        _, lines = await sync_external_data(ctx.services, ctx.settings, lock=sync_lock)
         await ctx.reply_text("\n".join(lines))
 
     @router.command(

@@ -18,7 +18,7 @@ from .wiki_plugin import register_wiki_plugin
 
 def register_all_plugins(router: BotRouter, scheduler: DailyScheduler) -> None:
     """Register all built-in Endfield plugins and scheduled jobs."""
-    register_core_plugin(router)
+    register_core_plugin(router, scheduler)
     register_wiki_plugin(router)
     register_industry_plugin(router)
     register_puzzle_plugin(router)

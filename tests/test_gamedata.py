@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import os
+import time
 from pathlib import Path
 from unittest.mock import AsyncMock, MagicMock
 
@@ -318,3 +320,57 @@ def test_energy_point_zones_resolve_real_location_names_and_upgrade_caches(
         "武陵 · 雪松林",
         "四号谷地 · 矿脉源区",
     ]
+
+
+def test_dynamic_table_overrides_known_zone_name_when_renamed_and_needs_sync(tmp_path: Path) -> None:
+    """Dynamic EndfieldData tables override static fallback names, and needs_sync tracks freshness."""
+    store = EndfieldDataStore(tmp_path / "cache")
+    assert store.needs_sync() is True
+
+    compiled = store.compile_tables(
+        i18n={
+            "900": "能量淤积点",
+            "901": "武陵",
+            "902": "能量淤积点·新武陵城",
+        },
+        char_tbl={},
+        wpn_tbl={},
+        equip_tbl={},
+        suit_tbl={},
+        item_tbl={},
+        gem_tbl={},
+        gem_tag_id_tbl={},
+        gem_wpn_tbl={},
+        energy_tbl={
+            "world_energy_point_group05": {"gameGroupName": {"id": 900, "text": ""}},
+        },
+        craft_tbl={},
+        building_tbl={},
+        energy_point_tbl={
+            "world_energy_point05_1": {
+                "gameGroupId": "world_energy_point_group05",
+                "levelId": "map02_lv002",
+                "gameName": {"id": 902, "text": ""},
+            }
+        },
+        level_desc_tbl={},
+        domain_tbl={
+            "domain_2": {"domainName": {"id": 901, "text": ""}, "levelGroup": ["map02_lv002"]},
+        },
+    )
+    assert compiled["essence_zones"][0]["name"] == "武陵 · 新武陵城"
+
+    store.cache_dir.mkdir(parents=True, exist_ok=True)
+    store.cache_file.write_text("{}", encoding="utf-8")
+    store.data = {"essence_zones": [{"id": "world_energy_point_group05", "name": "武陵 · 武陵城"}]}
+    assert store.needs_sync(max_age_hours=24) is False
+
+    # Stale placeholder zone name triggers startup sync even when file is fresh
+    store.data = {"essence_zones": [{"id": "world_energy_point_group05", "name": "武陵 · 淤积点01"}]}
+    assert store.needs_sync(max_age_hours=24) is True
+
+    # Old cache mtime triggers startup sync
+    store.data = {"essence_zones": [{"id": "world_energy_point_group05", "name": "武陵 · 武陵城"}]}
+    old_ts = time.time() - 25 * 3600
+    os.utime(store.cache_file, (old_ts, old_ts))
+    assert store.needs_sync(max_age_hours=24) is True

@@ -6,6 +6,7 @@ import asyncio
 import json
 import logging
 import re
+import time
 from pathlib import Path
 from typing import Any
 
@@ -183,6 +184,24 @@ class EndfieldDataStore:
             "essence_zones": len(self.data.get("essence_zones") or []),
             "recipes": len((self.data.get("recipes") or {}).get("recipes") or []),
         }
+
+    def needs_sync(self, max_age_hours: float = 24.0) -> bool:
+        """Return True when compiled cache is missing, older than `max_age_hours`, or outdated."""
+        if not self.cache_file.is_file():
+            return True
+        try:
+            age_sec = time.time() - self.cache_file.stat().st_mtime
+            if age_sec >= max_age_hours * 3600:
+                return True
+        except OSError:
+            return True
+        for z in self.data.get("essence_zones") or []:
+            if isinstance(z, dict):
+                zid = str(z.get("id") or "")
+                zname = str(z.get("name") or "")
+                if _is_placeholder_zone_name(zname, zid):
+                    return True
+        return False
 
     # === Fuzzy Lookups ===
 
