@@ -74,17 +74,76 @@ def test_all_card_renderers_produce_valid_png() -> None:
             [{"name": "莱万汀", "rarity": 6, "level": 70, "potential": 1, "weapon": "熔铸剑"}],
         )
     )
+    icon_buf = io.BytesIO()
+    Image.new("RGBA", (64, 64), (240, 180, 40, 255)).save(icon_buf, format="PNG")
     _assert_valid_png(
         render_gacha_card(
             "佩丽卡",
             {
-                "total": 45,
-                "six_count": 1,
-                "avg_six": 32.0,
+                "total": 96,
+                "free_count": 10,
+                "six_count": 3,
+                "avg_six": 28.0,
                 "current_pity": 13,
+                "max_pity": 80,
                 "luck_label": "欧皇降临",
-                "six_stars": [{"char_name": "莱万汀", "cost": 32, "pool_label": "限定特许"}],
+                "pool_summaries": [
+                    {
+                        "pool_type": "E_CharacterGachaPoolType_Special",
+                        "pool_label": "特许寻访",
+                        "is_weapon": False,
+                        "max_pity": 80,
+                        "total": 60,
+                        "free_count": 10,
+                        "six_count": 2,
+                        "avg_six": 25.0,
+                        "current_pity": 13,
+                    },
+                    {
+                        "pool_type": "E_WeaponGachaPoolType_Special",
+                        "pool_label": "限定申领",
+                        "is_weapon": True,
+                        "max_pity": 40,
+                        "total": 36,
+                        "free_count": 0,
+                        "six_count": 1,
+                        "avg_six": 22.0,
+                        "current_pity": 14,
+                    },
+                ],
+                "six_stars": [
+                    {
+                        "char_id": "chr_0005_laevatain",
+                        "char_name": "莱万汀",
+                        "cost": 32,
+                        "is_free": False,
+                        "pool_label": "特许寻访",
+                        "max_pity": 80,
+                        "is_weapon": False,
+                    },
+                    {
+                        "char_id": "chr_free",
+                        "char_name": "余烬",
+                        "cost": 0,
+                        "is_free": True,
+                        "pool_label": "特许寻访",
+                        "max_pity": 80,
+                        "is_weapon": False,
+                    },
+                    {
+                        "char_id": "wpn_sword_0023",
+                        "char_name": "宏愿",
+                        "cost": 22,
+                        "is_free": False,
+                        "pool_label": "限定申领",
+                        "pool_name": "炽焰铸造",
+                        "max_pity": 40,
+                        "is_weapon": True,
+                    },
+                ],
             },
+            scope_label="全卡池总览",
+            icons={"chr_0005_laevatain": icon_buf.getvalue(), "wpn_sword_0023": icon_buf.getvalue()},
         )
     )
     _assert_valid_png(

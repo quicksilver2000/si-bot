@@ -16,6 +16,7 @@ from .theme import (
     ORANGE,
     PANEL,
     PANEL_ALT,
+    PURPLE,
     RARITY_COLORS,
     RED,
     TEXT,
@@ -370,55 +371,203 @@ def render_profile_card(
     return image_to_png_bytes(img)
 
 
-def render_gacha_card(nickname: str, stats: dict[str, Any]) -> bytes:
-    """Render gacha pull summary card."""
-    width = 860
-    six_stars: list[dict[str, Any]] = stats.get("six_stars", [])
-    shown_six = six_stars[-10:][::-1]
-    height = max(460, 320 + len(shown_six) * 34)
+def render_gacha_card(
+    nickname: str,
+    stats: dict[str, Any],
+    *,
+    scope_label: str = "全卡池总览",
+    icons: dict[str, bytes] | None = None,
+    show_all: bool = False,
+) -> bytes:
+    """Render upgraded gacha pull summary card with pool breakdown and operator/weapon icons."""
+    width = 960
+    six_stars: list[dict[str, Any]] = list(stats.get("six_stars") or [])
+    reversed_six = six_stars[::-1]
+    shown_six = reversed_six if show_all else reversed_six[:20]
+    pool_summaries: list[dict[str, Any]] = list(stats.get("pool_summaries") or [])
+
+    pool_rows = (len(pool_summaries) + 1) // 2 if pool_summaries else 0
+    pool_card_h = 80
+    pool_gap = 10
+    pool_panel_h = (52 + pool_rows * (pool_card_h + pool_gap) + 6) if pool_summaries else 0
+    pool_panel_gap = 16 if pool_summaries else 0
+
+    six_row_h = 58
+    six_box_h = max(136, 56 + len(shown_six) * six_row_h + 10)
+    height = max(460, 148 + 96 + pool_panel_h + pool_panel_gap + six_box_h + 62)
+
     img, draw = create_canvas(width, height)
     y = draw_header(draw, width, f"寻访记录分析 // {nickname}")
 
-    total = int(stats.get("total", 0))
-    six_count = int(stats.get("six_count", 0))
-    avg_six = float(stats.get("avg_six", 0.0))
-    pity = int(stats.get("current_pity", 0))
-    rank_label = str(stats.get("luck_label", "平稳"))
+    # Scope pill on header right
+    scope_txt = scope_label[:16]
+    if scope_txt:
+        font_scope = get_font(14)
+        sb = draw.textbbox((0, 0), scope_txt, font=font_scope)
+        sw = (sb[2] - sb[0]) + 22
+        sx1 = width - 24
+        sx0 = sx1 - sw
+        draw.rectangle([(sx0, 82), (sx1, 108)], fill=PANEL_ALT, outline=YELLOW, width=1)
+        draw.text(((sx0 + sx1) // 2, 95), scope_txt, font=font_scope, fill=YELLOW, anchor="mm")
 
+    total = int(stats.get("total", 0) or 0)
+    free_count = int(stats.get("free_count", 0) or 0)
+    six_count = int(stats.get("six_count", 0) or 0)
+    avg_six = float(stats.get("avg_six", 0.0) or 0.0)
+    pity = int(stats.get("current_pity", 0) or 0)
+    max_pity = int(stats.get("max_pity", 80) or 80)
+    rank_label = str(stats.get("luck_label", "平稳"))
+    eval_color = GREEN if rank_label in {"欧皇降临", "小欧"} else (YELLOW if rank_label in {"平稳", "蓄力中"} else RED)
+
+    six_rate = (six_count / total * 100.0) if total else 0.0
     metrics = [
-        ("总寻访数", f"{total} 抽", TEXT),
-        ("六星总数", f"{six_count} 金", ORANGE),
-        ("平均出金", f"{avg_six:.1f} 抽" if six_count else "-", YELLOW),
-        ("当前垫抽", f"{pity} 抽", CYAN),
-        ("综合评价", rank_label, GREEN if avg_six and avg_six <= 52 else YELLOW),
+        ("总寻访数", f"{total} 抽", f"含免费 {free_count} 抽" if free_count else "全部计数", TEXT),
+        ("六星总数", f"{six_count} 金", f"综合率 {six_rate:.2f}%" if total else "-", ORANGE),
+        ("平均出金", f"{avg_six:.1f} 抽" if avg_six > 0 else "-", "仅统计计保底抽", YELLOW),
+        ("当前垫抽", f"{pity}/{max_pity}", "距小保底水位", CYAN),
+        ("综合评价", rank_label, scope_txt[:10], eval_color),
     ]
     card_w = (width - 48 - 4 * 12) // 5
-    for idx, (label, val, color) in enumerate(metrics):
+    for idx, (label, val, sub, color) in enumerate(metrics):
         x0 = 24 + idx * (card_w + 12)
-        draw_panel(draw, (x0, y, x0 + card_w, y + 86), accent=color)
-        draw.text((x0 + 14, y + 12), label, font=get_font(14), fill=MUTED)
-        draw.text((x0 + 14, y + 40), val[:10], font=get_font(22), fill=color)
-    y += 104
+        draw_panel(draw, (x0, y, x0 + card_w, y + 92), accent=color)
+        draw.text((x0 + 14, y + 10), label, font=get_font(13), fill=MUTED)
+        draw.text((x0 + 14, y + 32), val[:11], font=get_font(21), fill=color)
+        draw.text((x0 + 14, y + 66), sub[:14], font=get_font(12), fill=MUTED)
+    y += 108
 
-    box_h = max(140, 56 + len(shown_six) * 34)
-    draw_panel(draw, (24, y, width - 24, y + box_h), accent=ORANGE)
-    draw.text((42, y + 14), "近期六星出货记录", font=get_font(19), fill=ORANGE)
+    # Pool breakdown grid
+    if pool_summaries:
+        draw_panel(draw, (24, y, width - 24, y + pool_panel_h), accent=CYAN)
+        draw.text((42, y + 12), "各卡池统计概览", font=get_font(18), fill=CYAN)
+        sub_w = (width - 80 - 14) // 2
+        for idx, ps in enumerate(pool_summaries):
+            col = idx % 2
+            row = idx // 2
+            px0 = 40 + col * (sub_w + 14)
+            py0 = y + 46 + row * (pool_card_h + pool_gap)
+            is_wpn = bool(ps.get("is_weapon", False))
+            p_type = str(ps.get("pool_type") or "")
+            if is_wpn:
+                accent = PURPLE
+            elif "Special" in p_type or "Rerun" in p_type or "Joint" in p_type:
+                accent = ORANGE
+            else:
+                accent = CYAN
+
+            draw.rectangle([(px0, py0), (px0 + sub_w, py0 + pool_card_h)], fill=PANEL_ALT, outline=BORDER, width=1)
+            draw.rectangle([(px0, py0), (px0 + 4, py0 + pool_card_h)], fill=accent)
+
+            p_label = str(ps.get("pool_label") or p_type)
+            p_total = int(ps.get("total", 0) or 0)
+            p_free = int(ps.get("free_count", 0) or 0)
+            p_six = int(ps.get("six_count", 0) or 0)
+            p_avg = float(ps.get("avg_six", 0.0) or 0.0)
+            p_cur = int(ps.get("current_pity", 0) or 0)
+            p_max = max(1, int(ps.get("max_pity", 80) or 80))
+
+            draw.text((px0 + 14, py0 + 10), p_label[:12], font=get_font(16), fill=TEXT)
+            summary_stat = f"{p_total} 抽" + (f"(免{p_free})" if p_free else "") + f" · {p_six} 金"
+            draw.text((px0 + 150, py0 + 12), summary_stat, font=get_font(14), fill=MUTED)
+            avg_txt = f"均 {p_avg:.1f} 抽" if p_avg > 0 else "暂未出金"
+            draw.text((px0 + sub_w - 14, py0 + 11), avg_txt, font=get_font(14), fill=accent, anchor="rt")
+
+            bar_y0 = py0 + 46
+            draw.text((px0 + 14, bar_y0 - 2), f"已垫 {p_cur}/{p_max}", font=get_font(13), fill=CYAN)
+            p_ratio = min(p_cur / p_max, 1.0)
+            p_bar_color = GREEN if p_ratio <= 0.5 else (YELLOW if p_ratio <= 0.8 else RED)
+            draw_progress_bar(draw, (px0 + 126, bar_y0, px0 + sub_w - 14, bar_y0 + 16), p_ratio, bar_color=p_bar_color)
+
+        y += pool_panel_h + pool_panel_gap
+
+    # Six-star history with icons
+    draw_panel(draw, (24, y, width - 24, y + six_box_h), accent=ORANGE)
+    if six_stars:
+        sec_title = f"六星出货记录（展示 {len(shown_six)} / {len(six_stars)} 金）"
+    else:
+        sec_title = "六星出货记录"
+    draw.text((42, y + 14), sec_title, font=get_font(18), fill=ORANGE)
+
+    icon_map = icons or {}
     ry = y + 48
     if not shown_six:
-        draw.text((42, ry + 8), "暂无六星记录，继续加油！", font=get_font(18), fill=MUTED)
+        draw.text((42, ry + 16), "该筛选范围暂无六星记录，继续加油！", font=get_font(18), fill=MUTED)
     else:
-        for item in shown_six:
-            cost = int(item.get("cost", 0))
-            bar_color = GREEN if cost <= 40 else (YELLOW if cost <= 65 else RED)
-            name = str(item.get("char_name", "未知"))
-            pool = str(item.get("pool_label", ""))
-            draw.text((44, ry), f"{name[:12]}", font=get_font(17), fill=TEXT)
-            draw.text((250, ry + 2), pool[:12], font=get_font(15), fill=MUTED)
-            draw_progress_bar(draw, (420, ry + 4, 710, ry + 22), min(cost / 80.0, 1.0), bar_color=bar_color)
-            draw.text((728, ry), f"{cost} 抽", font=get_font(17), fill=bar_color)
-            ry += 34
+        for idx, item in enumerate(shown_six):
+            if idx % 2 == 1:
+                draw.rectangle([(30, ry), (width - 30, ry + six_row_h - 4)], fill=PANEL_ALT)
+            cid = str(item.get("char_id") or "")
+            name = str(item.get("char_name") or "未知")
+            pool = str(item.get("pool_label") or "")
+            p_name = str(item.get("pool_name") or "")
+            cost = int(item.get("cost", 0) or 0)
+            is_free = bool(item.get("is_free", False))
+            is_wpn = bool(item.get("is_weapon", False))
+            item_max = max(1, int(item.get("max_pity", 80) or 80))
 
-    draw_footer(draw, width, height)
+            # Left 46x46 icon slot
+            ix0, iy0 = 40, ry + 4
+            ix1, iy1 = ix0 + 46, iy0 + 46
+            frame_color = PURPLE if is_wpn else ORANGE
+            draw.rectangle([(ix0, iy0), (ix1, iy1)], fill=PANEL, outline=frame_color, width=1)
+            raw_icon = icon_map.get(cid) or icon_map.get(name)
+            pasted = False
+            if raw_icon:
+                if is_wpn:
+                    pasted = _paste_contained_image(img, raw_icon, (ix0 + 2, iy0 + 2, ix1 - 2, iy1 - 2))
+                else:
+                    try:
+                        with Image.open(io.BytesIO(raw_icon)) as av_raw:
+                            fitted = ImageOps.fit(
+                                av_raw.convert("RGBA"),
+                                (42, 42),
+                                method=Image.Resampling.LANCZOS,
+                                centering=(0.5, 0.25),
+                            )
+                            img.paste(fitted, (ix0 + 2, iy0 + 2), fitted)
+                            pasted = True
+                    except Exception:
+                        pasted = False
+            if not pasted:
+                draw.text(
+                    ((ix0 + ix1) // 2, (iy0 + iy1) // 2),
+                    (name[:1] or "?").upper(),
+                    font=get_font(20),
+                    fill=frame_color,
+                    anchor="mm",
+                )
+
+            # Title + badges
+            name_disp = wrap_text_px(draw, name, get_font(17), 230)[0]
+            draw.text((98, ry + 6), name_disp, font=get_font(17), fill=TEXT)
+            nb = draw.textbbox((98, ry + 6), name_disp, font=get_font(17))
+            bx = nb[2] + 8
+            if is_wpn:
+                draw.rectangle([(bx, ry + 8), (bx + 40, ry + 25)], fill=PANEL, outline=PURPLE, width=1)
+                draw.text((bx + 20, ry + 16), "武器", font=get_font(11), fill=PURPLE, anchor="mm")
+                bx += 46
+            if is_free:
+                draw.rectangle([(bx, ry + 8), (bx + 40, ry + 25)], fill=PANEL, outline=CYAN, width=1)
+                draw.text((bx + 20, ry + 16), "免费", font=get_font(11), fill=CYAN, anchor="mm")
+
+            sub_pool = pool
+            if p_name and p_name != pool:
+                sub_pool = f"{pool} · {p_name}" if pool else p_name
+            sub_line = wrap_text_px(draw, sub_pool, get_font(13), 340)[0]
+            draw.text((98, ry + 30), sub_line, font=get_font(13), fill=MUTED)
+
+            if is_free:
+                draw_progress_bar(draw, (460, ry + 19, 800, ry + 35), 0.0, bar_color=CYAN)
+                draw.text((818, ry + 15), "免费出金", font=get_font(16), fill=CYAN)
+            else:
+                ratio = min(cost / item_max, 1.0)
+                bar_color = GREEN if ratio <= 0.5 else (YELLOW if ratio <= 0.8 else RED)
+                draw_progress_bar(draw, (460, ry + 19, 800, ry + 35), ratio, bar_color=bar_color)
+                draw.text((818, ry + 15), f"{cost} 抽", font=get_font(17), fill=bar_color)
+
+            ry += six_row_h
+
+    draw_footer(draw, width, height, "发送 /寻访分析 限定|常驻|新手|武器|重构|全部 可按卡池筛选查看")
     return image_to_png_bytes(img)
 
 

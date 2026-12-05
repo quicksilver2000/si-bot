@@ -64,6 +64,8 @@ class Database:
                 user_openid TEXT NOT NULL,
                 group_openid TEXT NOT NULL DEFAULT '',
                 pool_type TEXT NOT NULL,
+                pool_id TEXT NOT NULL DEFAULT '',
+                pool_name TEXT NOT NULL DEFAULT '',
                 seq_id TEXT NOT NULL,
                 char_id TEXT NOT NULL DEFAULT '',
                 char_name TEXT NOT NULL,
@@ -135,6 +137,21 @@ class Database:
             """
         )
         await self.conn.commit()
+        cur = await self.conn.execute("PRAGMA table_info(gacha_records)")
+        existing_cols = {str(r["name"]) for r in await cur.fetchall()}
+        migrated = False
+        if "pool_id" not in existing_cols:
+            await self.conn.execute(
+                "ALTER TABLE gacha_records ADD COLUMN pool_id TEXT NOT NULL DEFAULT ''"
+            )
+            migrated = True
+        if "pool_name" not in existing_cols:
+            await self.conn.execute(
+                "ALTER TABLE gacha_records ADD COLUMN pool_name TEXT NOT NULL DEFAULT ''"
+            )
+            migrated = True
+        if migrated:
+            await self.conn.commit()
 
     # === Group Tracking ===
 
@@ -278,15 +295,17 @@ class Database:
         await self.conn.executemany(
             """
             INSERT OR IGNORE INTO gacha_records (
-                user_openid, group_openid, pool_type, seq_id, char_id,
-                char_name, rarity, is_free, is_new, pulled_at
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                user_openid, group_openid, pool_type, pool_id, pool_name,
+                seq_id, char_id, char_name, rarity, is_free, is_new, pulled_at
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             """,
             [
                 (
                     user_openid,
                     group_openid,
                     str(r.get("pool_type", "special")),
+                    str(r.get("pool_id", "")),
+                    str(r.get("pool_name", "")),
                     str(r["seq_id"]),
                     str(r.get("char_id", "")),
                     str(r["char_name"]),
@@ -305,8 +324,19 @@ class Database:
         self,
         user_openid: str,
         pool_type: str | None = None,
+        pool_types: tuple[str, ...] | None = None,
     ) -> list[dict[str, Any]]:
-        if pool_type:
+        if pool_types:
+            placeholders = ",".join("?" for _ in pool_types)
+            cur = await self.conn.execute(
+                f"""
+                SELECT * FROM gacha_records
+                WHERE user_openid = ? AND pool_type IN ({placeholders})
+                ORDER BY CAST(pulled_at AS INTEGER) ASC, CAST(seq_id AS INTEGER) ASC, id ASC
+                """,
+                (user_openid, *pool_types),
+            )
+        elif pool_type:
             cur = await self.conn.execute(
                 """
                 SELECT * FROM gacha_records
@@ -320,7 +350,7 @@ class Database:
                 """
                 SELECT * FROM gacha_records
                 WHERE user_openid = ?
-                ORDER BY pulled_at ASC, CAST(seq_id AS INTEGER) ASC, id ASC
+                ORDER BY CAST(pulled_at AS INTEGER) ASC, CAST(seq_id AS INTEGER) ASC, id ASC
                 """,
                 (user_openid,),
             )
@@ -328,13 +358,13 @@ class Database:
         return [dict(r) for r in rows]
 
     async def get_group_gacha_users(self, group_openid: str) -> list[dict[str, Any]]:
-        """Return distinct users who synced pulls in a group with their nickname if bound."""
+        """Return distinct users who synced character pulls in a group with their nickname."""
         cur = await self.conn.execute(
             """
             SELECT DISTINCT g.user_openid, COALESCE(s.nickname, SUBSTR(g.user_openid, 1, 8)) AS nickname
             FROM gacha_records g
             LEFT JOIN skland_accounts s ON s.user_openid = g.user_openid
-            WHERE g.group_openid = ?
+            WHERE g.group_openid = ? AND g.pool_type NOT LIKE 'E_WeaponGachaPoolType_%'
             """,
             (group_openid,),
         )
@@ -496,9 +526,13 @@ class Database:
     # === Global Gacha Stats & Simulator ===
 
     async def get_global_gacha_stats(self) -> dict[str, Any]:
-        """Aggregate anonymized global pull statistics across all bot users."""
+        """Aggregate anonymized global character pull statistics across all bot users."""
         cur = await self.conn.execute(
-            "SELECT COUNT(*), COUNT(DISTINCT user_openid), SUM(CASE WHEN rarity >= 6 THEN 1 ELSE 0 END) FROM gacha_records"
+            """
+            SELECT COUNT(*), COUNT(DISTINCT user_openid), SUM(CASE WHEN rarity >= 6 THEN 1 ELSE 0 END)
+            FROM gacha_records
+            WHERE pool_type NOT LIKE 'E_WeaponGachaPoolType_%'
+            """
         )
         row = await cur.fetchone()
         total = int(row[0] or 0) if row else 0
@@ -511,7 +545,7 @@ class Database:
             """
             SELECT char_name, COUNT(*) AS cnt
             FROM gacha_records
-            WHERE rarity >= 6
+            WHERE rarity >= 6 AND pool_type NOT LIKE 'E_WeaponGachaPoolType_%'
             GROUP BY char_name
             ORDER BY cnt DESC, char_name ASC
             LIMIT 8

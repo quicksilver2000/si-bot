@@ -605,3 +605,48 @@ class WarfarinWikiClient:
             "source": self.SOURCE_LABEL,
         }
         return weapon, icon_bytes
+
+    async def fetch_operator_icon(
+        self, char_id: str = "", char_name: str = ""
+    ) -> bytes | None:
+        """Fetch and disk-cache square operator avatar icon bytes from Warfarin CDN."""
+        cid = char_id.strip()
+        if not cid and char_name:
+            try:
+                entry = self._match_index_entry(await self.get_operators_index(), char_name)
+                if entry:
+                    cid = str(entry.get("id") or "").strip()
+            except Exception as exc:
+                logger.debug("Operator index lookup failed for %s: %s", char_name, exc)
+        if not cid:
+            return None
+        return await self._fetch_image_cached(
+            [
+                f"{self.IMAGE_BASE_STATIC}/v5/charicon/icon_{cid}.webp",
+                f"{self.IMAGE_BASE_ASSETS}/v5/charicon/icon_{cid}.png",
+                f"{self.IMAGE_BASE_STATIC}/v5/characterportrait/{cid}.webp",
+            ],
+            f"{cid}_sq_icon.img",
+        )
+
+    async def fetch_weapon_icon(
+        self, weapon_id: str = "", weapon_name: str = ""
+    ) -> bytes | None:
+        """Fetch and disk-cache weapon icon bytes from Warfarin CDN."""
+        wid = weapon_id.strip()
+        if not wid and weapon_name:
+            try:
+                entry = self._match_index_entry(await self.get_weapons_index(), weapon_name)
+                if entry:
+                    wid = str(entry.get("id") or "").strip()
+            except Exception as exc:
+                logger.debug("Weapon index lookup failed for %s: %s", weapon_name, exc)
+        if not wid:
+            return None
+        return await self._fetch_image_cached(
+            [
+                f"{self.IMAGE_BASE_STATIC}/v5/itemicon/{wid}.webp",
+                f"{self.IMAGE_BASE_ASSETS}/v5/itemicon/{wid}.png",
+            ],
+            f"{wid}_icon.img",
+        )

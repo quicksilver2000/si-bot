@@ -8,11 +8,15 @@ from typing import Any
 
 from si_bot.framework import BotRouter, CommandContext
 from si_bot.integrations import (
+    CHAR_POOL_TYPES,
     EndfieldGachaClient,
     GachaAuthError,
     SklandClient,
     SklandError,
+    WarfarinWikiClient,
     analyze_pulls,
+    is_weapon_pool,
+    resolve_pool_filter,
     simulate_pulls,
 )
 from si_bot.render import (
@@ -32,6 +36,50 @@ _PENDING_SCAN_STATUSES = frozenset({0, 1, 100, 101})
 _QR_KEYWORDS = frozenset({"扫码", "qr", "scan", "重新扫码", "重扫"})
 
 
+async def _fetch_gacha_icons(
+    ctx: CommandContext,
+    six_stars: list[dict[str, Any]],
+) -> dict[str, bytes]:
+    """Fetch operator avatars & weapon icons for 6-star gacha results."""
+    warfarin: WarfarinWikiClient | None = ctx.services.get("warfarin")  # type: ignore[assignment]
+    if warfarin is None or not six_stars:
+        return {}
+
+    seen: set[tuple[bool, str, str]] = set()
+    targets: list[tuple[bool, str, str]] = []
+    for item in six_stars:
+        cid = str(item.get("char_id") or "").strip()
+        cname = str(item.get("char_name") or "").strip()
+        wpn = bool(item.get("is_weapon", False))
+        key = (wpn, cid, cname)
+        if key not in seen and (cid or cname):
+            seen.add(key)
+            targets.append(key)
+
+    sem = asyncio.Semaphore(8)
+
+    async def _one(wpn: bool, cid: str, cname: str) -> tuple[str, str, bytes | None]:
+        async with sem:
+            try:
+                if wpn:
+                    data = await warfarin.fetch_weapon_icon(weapon_id=cid, weapon_name=cname)
+                else:
+                    data = await warfarin.fetch_operator_icon(char_id=cid, char_name=cname)
+                return cid, cname, data
+            except Exception:
+                return cid, cname, None
+
+    icons: dict[str, bytes] = {}
+    results = await asyncio.gather(*(_one(w, c, n) for w, c, n in targets))
+    for cid, cname, data in results:
+        if data:
+            if cid:
+                icons[cid] = data
+            if cname:
+                icons[cname] = data
+    return icons
+
+
 async def _save_and_reply_gacha(
     ctx: CommandContext,
     records: list[dict[str, Any]],
@@ -47,10 +95,18 @@ async def _save_and_reply_gacha(
     stats = analyze_pulls(all_rows)
     acct = await ctx.db.get_skland_account(ctx.event.user_openid)
     nickname = (acct["nickname"] if acct else "") or nickname_hint or ctx.event.user_openid[:8]
-    png = render_gacha_card(nickname, stats)
+    icons = await _fetch_gacha_icons(ctx, stats.get("six_stars") or [])
+    png = render_gacha_card(
+        nickname,
+        stats,
+        scope_label="全卡池总览",
+        icons=icons,
+    )
+    char_cnt = sum(1 for r in all_rows if not is_weapon_pool(str(r.get("pool_type") or "")))
+    wpn_cnt = len(all_rows) - char_cnt
     await ctx.reply_image(
         png,
-        caption=f"同步完成！新增 {inserted} 条记录，累计 {len(all_rows)} 抽。",
+        caption=f"同步完成！新增 {inserted} 条记录，累计 {len(all_rows)} 抽（角色 {char_cnt} / 武器 {wpn_cnt}）。",
     )
 
 
@@ -215,19 +271,45 @@ def register_gacha_plugin(router: BotRouter) -> None:
     @router.command(
         "gacha",
         aliases=("抽卡分析", "寻访分析", "抽卡"),
-        usage="/抽卡分析",
-        summary="查看已同步的终末地寻访统计与出金垫抽",
+        usage="/寻访分析 [限定|常驻|新手|武器|重构|全部]",
+        summary="查看寻访统计卡片（带头像/图标，支持按卡池筛选）",
         category="寻访分析",
     )
     async def cmd_gacha(ctx: CommandContext) -> None:
-        rows = await ctx.db.get_gacha_records(ctx.event.user_openid)
-        if not rows:
-            await ctx.reply_text("暂无抽卡记录，请先发送 /抽卡同步（支持直接扫码或传入链接）。")
+        raw = ctx.raw_args.strip()
+        parsed = resolve_pool_filter(raw)
+        if parsed is None:
+            await ctx.reply_text(
+                "未识别的卡池名称，支持：总览 / 限定 / 常驻 / 新手 / 武器 / 重构 / 附加 / 角色 / 全部\n"
+                "示例：/寻访分析 武器  或  /寻访分析 常驻"
+            )
             return
+        scope_label, pool_types = parsed
+        show_all = raw.lower() in {"全部", "all"}
+
+        rows = await ctx.db.get_gacha_records(ctx.event.user_openid, pool_types=pool_types)
+        if not rows:
+            if pool_types is not None:
+                await ctx.reply_text(
+                    f"暂无「{scope_label}」记录（可能尚未抽过或已超过官方保留期，可发送 /抽卡同步 刷新）。"
+                )
+            else:
+                await ctx.reply_text(
+                    "暂无抽卡记录，请先发送 /抽卡同步（支持直接扫码或传入链接）。"
+                )
+            return
+
         stats = analyze_pulls(rows)
         acct = await ctx.db.get_skland_account(ctx.event.user_openid)
-        nickname = acct["nickname"] if acct else ctx.event.user_openid[:8]
-        png = render_gacha_card(nickname, stats)
+        nickname = (acct["nickname"] if acct else "") or ctx.event.user_openid[:8]
+        icons = await _fetch_gacha_icons(ctx, stats.get("six_stars") or [])
+        png = render_gacha_card(
+            nickname,
+            stats,
+            scope_label=scope_label,
+            icons=icons,
+            show_all=show_all,
+        )
         await ctx.reply_image(png)
 
     @router.command(
@@ -242,10 +324,11 @@ def register_gacha_plugin(router: BotRouter) -> None:
             await ctx.reply_text("请在群聊中使用 /欧非榜 查看全群排行。")
             return
 
+        char_pools = tuple(CHAR_POOL_TYPES.keys())
         users = await ctx.db.get_group_gacha_users(ctx.event.group_openid)
         entries: list[dict[str, object]] = []
         for u in users:
-            rows = await ctx.db.get_gacha_records(u["user_openid"])
+            rows = await ctx.db.get_gacha_records(u["user_openid"], pool_types=char_pools)
             stats = analyze_pulls(rows)
             entries.append(
                 {

@@ -20,6 +20,7 @@ from si_bot.integrations.gacha import (
     GachaAuthError,
     analyze_pulls,
     parse_gacha_input,
+    resolve_pool_filter,
 )
 from si_bot.plugins import gacha_plugin
 from si_bot.qq import MessageEvent, QQRestClient
@@ -393,4 +394,236 @@ async def test_gacha_sync_command_bound_auto_expired_fallback_and_qr_flow(
         if gacha_plugin._ACTIVE_GACHA_QR_TASKS:
             await asyncio.gather(*gacha_plugin._ACTIVE_GACHA_QR_TASKS.values(), return_exceptions=True)
             gacha_plugin._ACTIVE_GACHA_QR_TASKS.clear()
+        await db.close()
+
+
+def test_analyze_pulls_excludes_free_pulls_from_pity_and_tracks_weapon_pools() -> None:
+    pool = "E_CharacterGachaPoolType_Special"
+    records: list[dict[str, Any]] = []
+    # 75 paid pulls + 10 free pulls (including a free 6-star) + 1 paid 6-star => paid cost = 76
+    for i in range(1, 76):
+        records.append(
+            {
+                "pool_type": pool,
+                "seq_id": str(i),
+                "char_id": "c_4",
+                "char_name": f"四星{i}",
+                "rarity": 4,
+                "is_free": False,
+                "pulled_at": str(1000 + i),
+            }
+        )
+    for i in range(76, 86):
+        records.append(
+            {
+                "pool_type": pool,
+                "seq_id": str(i),
+                "char_id": "c_free" if i == 80 else "c_4",
+                "char_name": "免费六星" if i == 80 else f"免费四星{i}",
+                "rarity": 6 if i == 80 else 4,
+                "is_free": True,
+                "pulled_at": str(1000 + i),
+            }
+        )
+    records.append(
+        {
+            "pool_type": pool,
+            "seq_id": "86",
+            "char_id": "chr_0005_laevatain",
+            "char_name": "莱万汀",
+            "rarity": 6,
+            "is_free": False,
+            "pulled_at": "1086",
+        }
+    )
+
+    stats = analyze_pulls(records)
+    assert stats["total"] == 86
+    assert stats["free_count"] == 10
+    assert stats["six_count"] == 2
+    assert stats["six_stars"][0]["is_free"] is True
+    assert stats["six_stars"][0]["cost"] == 0
+    assert stats["six_stars"][1]["char_name"] == "莱万汀"
+    assert stats["six_stars"][1]["cost"] == 76
+    assert stats["avg_six"] == 76.0
+    assert stats["current_pity"] == 0
+
+
+async def test_weapon_pool_sync_filter_command_and_icons(tmp_path: Path) -> None:
+    async def handle_char(request: web.Request) -> web.Response:
+        pool = request.query.get("pool_type", "")
+        if pool == "E_CharacterGachaPoolType_Standard":
+            return web.json_response(
+                {
+                    "code": 0,
+                    "data": {
+                        "list": [
+                            {
+                                "seqId": "201",
+                                "charId": "chr_0008_ember",
+                                "charName": "余烬",
+                                "rarity": 6,
+                                "isFree": False,
+                                "gachaTs": "1760000200",
+                            },
+                            {
+                                "seqId": "200",
+                                "charId": "gift_book",
+                                "charName": "情报书",
+                                "kind": "gift_info",
+                                "rarity": 4,
+                                "gachaTs": "1760000199",
+                            },
+                        ],
+                        "hasMore": False,
+                    },
+                }
+            )
+        return web.json_response({"code": 0, "data": {"list": [], "hasMore": False}})
+
+    async def handle_wpn_pools(_request: web.Request) -> web.Response:
+        return web.json_response(
+            {
+                "code": 0,
+                "data": [
+                    {"poolId": "weponbox_1_0_1", "poolName": "炽焰铸造", "poolType": "special"},
+                    {"poolId": "weaponbox_constant_1", "poolName": "武库常驻", "poolType": "constant"},
+                    {"poolId": "rerun_wpn_1", "poolName": "往期重铸", "poolType": "rerun"},
+                ],
+            }
+        )
+
+    async def handle_wpn_records(request: web.Request) -> web.Response:
+        pid = request.query.get("pool_id", "")
+        pids = request.query.get("pool_ids", "")
+        if pid == "weponbox_1_0_1":
+            return web.json_response(
+                {
+                    "code": 0,
+                    "data": {
+                        "list": [
+                            {
+                                "seqId": "11",
+                                "poolId": "weponbox_1_0_1",
+                                "poolName": "炽焰铸造",
+                                "weaponId": "wpn_sword_0023",
+                                "weaponName": "宏愿",
+                                "rarity": 6,
+                                "gachaTs": "1760000300",
+                            },
+                            {
+                                "seqId": "10",
+                                "poolId": "weponbox_1_0_1",
+                                "poolName": "炽焰铸造",
+                                "weaponId": "wpn_gift",
+                                "weaponName": "赠礼",
+                                "kind": "gift_token",
+                                "rarity": 5,
+                                "gachaTs": "1760000299",
+                            },
+                        ],
+                        "hasMore": False,
+                    },
+                }
+            )
+        if pids == "rerun_wpn_1":
+            return web.json_response(
+                {
+                    "code": 0,
+                    "data": {
+                        "list": [
+                            {
+                                "seqId": "5",
+                                "poolId": "rerun_wpn_1",
+                                "poolName": "往期重铸",
+                                "poolType": "rerun",
+                                "weaponId": "wpn_funnel_0005",
+                                "weaponName": "悼亡诗",
+                                "rarity": 6,
+                                "gachaTs": "1760000400",
+                            }
+                        ],
+                        "hasMore": False,
+                    },
+                }
+            )
+        return web.json_response({"code": 0, "data": {"list": [], "hasMore": False}})
+
+    app = web.Application()
+    app.router.add_get("/api/record/char", handle_char)
+    app.router.add_get("/api/record/weapon/pool", handle_wpn_pools)
+    app.router.add_get("/api/record/weapon", handle_wpn_records)
+
+    assert resolve_pool_filter("武器") == (
+        "全部武器申领",
+        (
+            "E_WeaponGachaPoolType_Special",
+            "E_WeaponGachaPoolType_Constant",
+            "E_WeaponGachaPoolType_Rerun",
+        ),
+    )
+    assert resolve_pool_filter("未知卡池") is None
+
+    db = Database(tmp_path / "wpn_gacha.db")
+    await db.connect()
+    try:
+        async with test_utils.TestServer(app) as server:
+            async with aiohttp.ClientSession() as session:
+                client = EndfieldGachaClient(session)
+                rows = await client._sync_pools_with_u8(
+                    host=str(server.make_url("")),
+                    token="T1",
+                    server_id="1",
+                )
+        # gift_* items filtered out -> 1 char (Standard) + 2 weapon pulls
+        assert len(rows) == 3
+        await db.insert_gacha_records("U1", "G1", rows)
+
+        warfarin = MagicMock()
+        warfarin.fetch_operator_icon = AsyncMock(return_value=b"")
+        warfarin.fetch_weapon_icon = AsyncMock(return_value=b"")
+
+        api = AsyncMock(spec=QQRestClient)
+        api.send_text = AsyncMock(return_value={})
+        api.send_image = AsyncMock(return_value={})
+
+        router = BotRouter(
+            api=api,
+            db=db,
+            settings=Settings(DB_PATH=tmp_path / "wpn_gacha.db"),
+            services={"gacha": client, "warfarin": warfarin},
+        )
+        gacha_plugin.register_gacha_plugin(router)
+
+        for content in ("/寻访分析", "/寻访分析 武器", "/寻访分析 常驻"):
+            ev = MessageEvent.from_dispatch(
+                "GROUP_AT_MESSAGE_CREATE",
+                {
+                    "id": f"m_{content}",
+                    "content": content,
+                    "group_openid": "G1",
+                    "author": {"member_openid": "U1"},
+                },
+            )
+            assert ev is not None
+            await router.handle_event(ev)
+
+        assert api.send_image.await_count == 3
+        warfarin.fetch_operator_icon.assert_awaited()
+        warfarin.fetch_weapon_icon.assert_awaited()
+
+        # Unknown pool filter returns friendly help text
+        ev_bad = MessageEvent.from_dispatch(
+            "GROUP_AT_MESSAGE_CREATE",
+            {
+                "id": "m_bad",
+                "content": "/寻访分析 不存在的池",
+                "group_openid": "G1",
+                "author": {"member_openid": "U1"},
+            },
+        )
+        assert ev_bad is not None
+        await router.handle_event(ev_bad)
+        assert "未识别的卡池名称" in api.send_text.await_args.args[2]
+    finally:
         await db.close()

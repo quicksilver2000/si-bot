@@ -28,13 +28,103 @@ OPTIONAL_CHAR_POOLS = frozenset(
     }
 )
 
-POOL_TYPES: dict[str, str] = {
-    "E_CharacterGachaPoolType_Special": "限定特许",
-    "E_CharacterGachaPoolType_Joint": "附加寻访",
+CHAR_POOL_TYPES: dict[str, str] = {
+    "E_CharacterGachaPoolType_Special": "特许寻访",
+    "E_CharacterGachaPoolType_Standard": "基础寻访",
+    "E_CharacterGachaPoolType_Beginner": "启程寻访",
     "E_CharacterGachaPoolType_Rerun": "重构寻访",
-    "E_CharacterGachaPoolType_Standard": "常驻基准",
-    "E_CharacterGachaPoolType_Beginner": "新手起航",
+    "E_CharacterGachaPoolType_Joint": "辉光庆典",
 }
+
+WEAPON_POOL_TYPES: dict[str, str] = {
+    "E_WeaponGachaPoolType_Special": "限定申领",
+    "E_WeaponGachaPoolType_Constant": "常驻申领",
+    "E_WeaponGachaPoolType_Rerun": "重构申领",
+}
+
+POOL_TYPES: dict[str, str] = {**CHAR_POOL_TYPES, **WEAPON_POOL_TYPES}
+
+POOL_MAX_PITY: dict[str, int] = {
+    "E_CharacterGachaPoolType_Special": 80,
+    "E_CharacterGachaPoolType_Standard": 80,
+    "E_CharacterGachaPoolType_Beginner": 40,
+    "E_CharacterGachaPoolType_Rerun": 80,
+    "E_CharacterGachaPoolType_Joint": 80,
+    "E_WeaponGachaPoolType_Special": 40,
+    "E_WeaponGachaPoolType_Constant": 40,
+    "E_WeaponGachaPoolType_Rerun": 40,
+}
+
+_POOL_FILTER_ALIASES: dict[str, tuple[str, tuple[str, ...] | None]] = {
+    "": ("全卡池总览", None),
+    "总览": ("全卡池总览", None),
+    "汇总": ("全卡池总览", None),
+    "all": ("全卡池总览", None),
+    "全部": ("全卡池总览", None),
+    "限定": ("特许寻访", ("E_CharacterGachaPoolType_Special",)),
+    "特许": ("特许寻访", ("E_CharacterGachaPoolType_Special",)),
+    "特许寻访": ("特许寻访", ("E_CharacterGachaPoolType_Special",)),
+    "限定池": ("特许寻访", ("E_CharacterGachaPoolType_Special",)),
+    "角色限定": ("特许寻访", ("E_CharacterGachaPoolType_Special",)),
+    "special": ("特许寻访", ("E_CharacterGachaPoolType_Special",)),
+    "常驻": ("基础寻访", ("E_CharacterGachaPoolType_Standard",)),
+    "基础": ("基础寻访", ("E_CharacterGachaPoolType_Standard",)),
+    "基础寻访": ("基础寻访", ("E_CharacterGachaPoolType_Standard",)),
+    "常驻池": ("基础寻访", ("E_CharacterGachaPoolType_Standard",)),
+    "standard": ("基础寻访", ("E_CharacterGachaPoolType_Standard",)),
+    "新手": ("启程寻访", ("E_CharacterGachaPoolType_Beginner",)),
+    "启程": ("启程寻访", ("E_CharacterGachaPoolType_Beginner",)),
+    "启程寻访": ("启程寻访", ("E_CharacterGachaPoolType_Beginner",)),
+    "新手池": ("启程寻访", ("E_CharacterGachaPoolType_Beginner",)),
+    "beginner": ("启程寻访", ("E_CharacterGachaPoolType_Beginner",)),
+    "重构": ("重构寻访", ("E_CharacterGachaPoolType_Rerun",)),
+    "重构寻访": ("重构寻访", ("E_CharacterGachaPoolType_Rerun",)),
+    "复刻": ("重构寻访", ("E_CharacterGachaPoolType_Rerun",)),
+    "rerun": ("重构寻访", ("E_CharacterGachaPoolType_Rerun",)),
+    "附加": ("辉光庆典", ("E_CharacterGachaPoolType_Joint",)),
+    "辉光": ("辉光庆典", ("E_CharacterGachaPoolType_Joint",)),
+    "辉光庆典": ("辉光庆典", ("E_CharacterGachaPoolType_Joint",)),
+    "joint": ("辉光庆典", ("E_CharacterGachaPoolType_Joint",)),
+    "角色": ("全部角色池", tuple(CHAR_POOL_TYPES.keys())),
+    "角色池": ("全部角色池", tuple(CHAR_POOL_TYPES.keys())),
+    "干员": ("全部角色池", tuple(CHAR_POOL_TYPES.keys())),
+    "char": ("全部角色池", tuple(CHAR_POOL_TYPES.keys())),
+    "武器": ("全部武器申领", tuple(WEAPON_POOL_TYPES.keys())),
+    "武器池": ("全部武器申领", tuple(WEAPON_POOL_TYPES.keys())),
+    "申领": ("全部武器申领", tuple(WEAPON_POOL_TYPES.keys())),
+    "武库": ("全部武器申领", tuple(WEAPON_POOL_TYPES.keys())),
+    "weapon": ("全部武器申领", tuple(WEAPON_POOL_TYPES.keys())),
+    "武器限定": ("限定申领（武器）", ("E_WeaponGachaPoolType_Special",)),
+    "限定武器": ("限定申领（武器）", ("E_WeaponGachaPoolType_Special",)),
+    "限定申领": ("限定申领（武器）", ("E_WeaponGachaPoolType_Special",)),
+    "武器常驻": ("常驻申领（武器）", ("E_WeaponGachaPoolType_Constant",)),
+    "常驻武器": ("常驻申领（武器）", ("E_WeaponGachaPoolType_Constant",)),
+    "常驻申领": ("常驻申领（武器）", ("E_WeaponGachaPoolType_Constant",)),
+    "武器重构": ("重构申领（武器）", ("E_WeaponGachaPoolType_Rerun",)),
+    "重构武器": ("重构申领（武器）", ("E_WeaponGachaPoolType_Rerun",)),
+    "重构申领": ("重构申领（武器）", ("E_WeaponGachaPoolType_Rerun",)),
+}
+
+
+def is_weapon_pool(pool_type: str) -> bool:
+    """Return True if `pool_type` represents an Endfield weapon banner."""
+    return pool_type.startswith("E_WeaponGachaPoolType_")
+
+
+def resolve_weapon_pool_type(pool_id: str, raw_pool_type: str = "") -> str:
+    """Map Endfield weapon poolId/poolType string to normalized internal `pool_type` key."""
+    pid = str(pool_id or "").strip().lower()
+    ptype = str(raw_pool_type or "").strip().lower()
+    if "constant" in pid or ptype == "constant":
+        return "E_WeaponGachaPoolType_Constant"
+    if ptype == "rerun" or pid.startswith("rerun") or "rerun_" in pid:
+        return "E_WeaponGachaPoolType_Rerun"
+    return "E_WeaponGachaPoolType_Special"
+
+
+def resolve_pool_filter(raw_arg: str) -> tuple[str, tuple[str, ...] | None] | None:
+    """Resolve user filter argument into `(scope_label, pool_types_or_None)`."""
+    return _POOL_FILTER_ALIASES.get(raw_arg.strip().lower())
 
 
 class GachaAuthError(RuntimeError):
@@ -121,9 +211,13 @@ class EndfieldGachaClient:
                 break
 
             for item in items:
+                if str(item.get("kind") or "").lower().startswith("gift"):
+                    continue
                 records.append(
                     {
                         "pool_type": pool_type,
+                        "pool_id": str(item.get("poolId") or ""),
+                        "pool_name": str(item.get("poolName") or ""),
                         "seq_id": str(item.get("seqId", "")),
                         "char_id": str(item.get("charId", "")),
                         "char_name": str(item.get("charName", "未知干员")),
@@ -142,6 +236,163 @@ class EndfieldGachaClient:
             seq_id = next_seq
 
         return records
+
+    async def fetch_weapon_pools(
+        self,
+        *,
+        host: str,
+        token: str,
+        server_id: str,
+    ) -> list[dict[str, Any]]:
+        """Fetch list of Endfield weapon arsenal pools for an account."""
+        url = f"{host.rstrip('/')}/api/record/weapon/pool"
+        params = {"server_id": server_id, "lang": "zh-cn", "token": token}
+        async with self._session.get(
+            url,
+            params=params,
+            proxy=proxy_for_url(url, self._proxy_url, self._direct_domains),
+            timeout=aiohttp.ClientTimeout(total=15),
+        ) as resp:
+            if resp.status >= 400:
+                raise RuntimeError(f"Weapon pool API HTTP {resp.status}")
+            data = await resp.json(content_type=None)
+        if not isinstance(data, dict) or data.get("code") not in (0, None):
+            msg = data.get("msg") if isinstance(data, dict) else "HTTP error"
+            raise RuntimeError(f"Weapon pool API error: {msg}")
+        pools = data.get("data") or []
+        return [p for p in pools if isinstance(p, dict)]
+
+    async def fetch_weapon_records(
+        self,
+        *,
+        host: str,
+        token: str,
+        server_id: str,
+        pool_id: str = "",
+        pool_ids: str = "",
+        default_pool_type: str = "",
+        max_pages: int = 100,
+    ) -> list[dict[str, Any]]:
+        """Fetch paginated pull records for one or more Endfield weapon pools."""
+        records: list[dict[str, Any]] = []
+        seq_id = ""
+        url = f"{host.rstrip('/')}/api/record/weapon"
+
+        for _ in range(max_pages):
+            params: dict[str, str] = {
+                "server_id": server_id,
+                "lang": "zh-cn",
+                "token": token,
+            }
+            if pool_id:
+                params["pool_id"] = pool_id
+            elif pool_ids:
+                params["pool_ids"] = pool_ids
+            if seq_id:
+                params["seq_id"] = seq_id
+
+            async with self._session.get(
+                url,
+                params=params,
+                proxy=proxy_for_url(url, self._proxy_url, self._direct_domains),
+                timeout=aiohttp.ClientTimeout(total=15),
+            ) as resp:
+                if resp.status >= 400:
+                    raise RuntimeError(f"Weapon record API HTTP {resp.status}")
+                data = await resp.json(content_type=None)
+
+            if not isinstance(data, dict) or data.get("code") not in (0, None):
+                msg = data.get("msg") if isinstance(data, dict) else "HTTP error"
+                raise RuntimeError(f"Weapon record API error: {msg}")
+
+            payload = data.get("data") or {}
+            items = payload.get("list") or []
+            if not items:
+                break
+
+            for item in items:
+                if not isinstance(item, dict):
+                    continue
+                if str(item.get("kind") or "").lower().startswith("gift"):
+                    continue
+                pid = str(item.get("poolId") or pool_id or "").strip()
+                pname = str(item.get("poolName") or "").strip()
+                raw_seq = str(item.get("seqId") or "").strip()
+                seq_key = f"{pid}:{raw_seq}" if pid else raw_seq
+                ptype = resolve_weapon_pool_type(
+                    pid, str(item.get("poolType") or default_pool_type)
+                )
+                records.append(
+                    {
+                        "pool_type": ptype,
+                        "pool_id": pid,
+                        "pool_name": pname,
+                        "seq_id": seq_key,
+                        "char_id": str(item.get("weaponId") or ""),
+                        "char_name": str(item.get("weaponName") or "未知武器"),
+                        "rarity": int(item.get("rarity", 4) or 4),
+                        "is_free": False,
+                        "is_new": bool(item.get("isNew", False)),
+                        "pulled_at": str(item.get("gachaTs", "")),
+                    }
+                )
+
+            if not payload.get("hasMore"):
+                break
+            next_seq = str(items[-1].get("seqId") or "")
+            if not next_seq or next_seq == seq_id:
+                break
+            seq_id = next_seq
+
+        return records
+
+    async def sync_weapon_pools(
+        self,
+        *,
+        host: str,
+        token: str,
+        server_id: str,
+    ) -> list[dict[str, Any]]:
+        """Discover all weapon banners and fetch pull records across independent & rerun pools."""
+        pools = await self.fetch_weapon_pools(host=host, token=token, server_id=server_id)
+        if not pools:
+            return []
+
+        rerun_ids: list[str] = []
+        independent: list[tuple[str, str]] = []
+        for p in pools:
+            pid = str(p.get("poolId") or "").strip()
+            if not pid:
+                continue
+            raw_pt = str(p.get("poolType") or "")
+            norm_pt = resolve_weapon_pool_type(pid, raw_pt)
+            if norm_pt == "E_WeaponGachaPoolType_Rerun":
+                rerun_ids.append(pid)
+            else:
+                independent.append((pid, raw_pt))
+
+        all_records: list[dict[str, Any]] = []
+        for pid, raw_pt in independent:
+            rows = await self.fetch_weapon_records(
+                host=host,
+                token=token,
+                server_id=server_id,
+                pool_id=pid,
+                default_pool_type=raw_pt,
+            )
+            all_records.extend(rows)
+
+        if rerun_ids:
+            rows = await self.fetch_weapon_records(
+                host=host,
+                token=token,
+                server_id=server_id,
+                pool_ids=",".join(rerun_ids),
+                default_pool_type="rerun",
+            )
+            all_records.extend(rows)
+
+        return all_records
 
     async def exchange_hg_token_to_u8(
         self,
@@ -311,7 +562,7 @@ class EndfieldGachaClient:
         server_id: str,
     ) -> list[dict[str, Any]]:
         all_records: list[dict[str, Any]] = []
-        for pool_type in POOL_TYPES:
+        for pool_type in CHAR_POOL_TYPES:
             try:
                 rows = await self.fetch_pool_records(
                     host=host,
@@ -327,38 +578,168 @@ class EndfieldGachaClient:
                     continue
                 raise
             all_records.extend(rows)
+
+        try:
+            wpn_rows = await self.sync_weapon_pools(
+                host=host,
+                token=token,
+                server_id=server_id,
+            )
+            all_records.extend(wpn_rows)
+        except Exception as exc:
+            msg = str(exc).lower()
+            if any(k in msg for k in ("token", "失效", "invalid", "过期")):
+                raise
+            logger.warning("Weapon gacha sync skipped: %s", exc)
+
         return all_records
 
 
-def analyze_pulls(records: list[dict[str, Any]]) -> dict[str, Any]:
-    """Compute pity, 6-star average, and luck rating from chronological pull records."""
-    total = len(records)
-    six_stars: list[dict[str, Any]] = []
-    pity_by_pool: dict[str, int] = {}
+def _record_sort_key(indexed_rec: tuple[int, dict[str, Any]]) -> tuple[int, int, int]:
+    idx, rec = indexed_rec
+    raw_ts = str(rec.get("pulled_at") or "").strip()
+    try:
+        ts_val = int(float(raw_ts)) if raw_ts else 0
+    except ValueError:
+        ts_val = 0
+    seq_s = str(rec.get("seq_id") or "").rsplit(":", 1)[-1]
+    seq_digits = re.search(r"(\d+)$", seq_s)
+    seq_val = int(seq_digits.group(1)) if seq_digits else 0
+    return (ts_val, seq_val, idx)
 
-    for rec in records:
-        pool = str(rec.get("pool_type", "special"))
-        pity_by_pool[pool] = pity_by_pool.get(pool, 0) + 1
-        rarity = int(rec.get("rarity", 0))
+
+def analyze_pulls(records: list[dict[str, Any]]) -> dict[str, Any]:
+    """Compute per-pool pity (excluding free pulls), 6-star average, and luck rating."""
+    ordered = [rec for _, rec in sorted(enumerate(records), key=_record_sort_key)]
+
+    total = len(ordered)
+    free_count = 0
+    paid_total = 0
+    six_stars: list[dict[str, Any]] = []
+    pity_by_key: dict[str, int] = {}
+    latest_key_by_type: dict[str, str] = {}
+    per_pool: dict[str, dict[str, Any]] = {}
+
+    paid_six_count = 0
+    paid_six_cost_sum = 0
+
+    for rec in ordered:
+        pool_type = str(rec.get("pool_type", "E_CharacterGachaPoolType_Special"))
+        pool_id = str(rec.get("pool_id") or "").strip()
+        pool_name = str(rec.get("pool_name") or "").strip()
+        wpn = is_weapon_pool(pool_type)
+        pity_key = f"{pool_type}:{pool_id}" if (wpn and pool_id) else pool_type
+        latest_key_by_type[pool_type] = pity_key
+
+        ps = per_pool.setdefault(
+            pool_type,
+            {
+                "pool_type": pool_type,
+                "pool_label": POOL_TYPES.get(pool_type, pool_type),
+                "is_weapon": wpn,
+                "max_pity": POOL_MAX_PITY.get(pool_type, 80),
+                "total": 0,
+                "paid_total": 0,
+                "free_count": 0,
+                "six_count": 0,
+                "paid_six_count": 0,
+                "six_cost_sum": 0,
+            },
+        )
+        ps["total"] += 1
+
+        is_free = bool(rec.get("is_free", False))
+        if is_free:
+            free_count += 1
+            ps["free_count"] += 1
+        else:
+            paid_total += 1
+            ps["paid_total"] += 1
+            pity_by_key[pity_key] = pity_by_key.get(pity_key, 0) + 1
+
+        rarity = int(rec.get("rarity", 0) or 0)
         if rarity >= 6:
-            cost = pity_by_pool[pool]
-            pity_by_pool[pool] = 0
+            ps["six_count"] += 1
+            if is_free:
+                cost = 0
+            else:
+                cost = pity_by_key.get(pity_key, 0)
+                pity_by_key[pity_key] = 0
+                paid_six_count += 1
+                paid_six_cost_sum += cost
+                ps["paid_six_count"] += 1
+                ps["six_cost_sum"] += cost
             six_stars.append(
                 {
-                    "char_name": rec.get("char_name", "未知"),
+                    "char_id": str(rec.get("char_id") or ""),
+                    "char_name": str(rec.get("char_name") or "未知"),
                     "cost": cost,
-                    "pool_type": pool,
-                    "pool_label": POOL_TYPES.get(pool, pool),
+                    "is_free": is_free,
+                    "pool_type": pool_type,
+                    "pool_label": POOL_TYPES.get(pool_type, pool_type),
+                    "pool_name": pool_name,
+                    "max_pity": POOL_MAX_PITY.get(pool_type, 80),
+                    "is_weapon": wpn,
                 }
             )
 
-    six_count = len(six_stars)
-    avg_six = (sum(s["cost"] for s in six_stars) / six_count) if six_count else 0.0
-    special_pity = pity_by_pool.get("E_CharacterGachaPoolType_Special", 0)
-    current_pity = special_pity or (max(pity_by_pool.values()) if pity_by_pool else 0)
+    pool_summaries: list[dict[str, Any]] = []
+    ordered_types = list(POOL_TYPES.keys()) + [
+        pt for pt in per_pool if pt not in POOL_TYPES
+    ]
+    for pt in ordered_types:
+        ps = per_pool.get(pt)
+        if not ps or ps["total"] <= 0:
+            continue
+        p_six = ps["paid_six_count"]
+        cur_key = latest_key_by_type.get(pt, pt)
+        pool_summaries.append(
+            {
+                "pool_type": pt,
+                "pool_label": ps["pool_label"],
+                "is_weapon": ps["is_weapon"],
+                "max_pity": ps["max_pity"],
+                "total": ps["total"],
+                "paid_total": ps["paid_total"],
+                "free_count": ps["free_count"],
+                "six_count": ps["six_count"],
+                "avg_six": (ps["six_cost_sum"] / p_six) if p_six else 0.0,
+                "current_pity": pity_by_key.get(cur_key, 0),
+            }
+        )
 
-    if six_count == 0:
+    six_count = len(six_stars)
+    avg_six = (paid_six_cost_sum / paid_six_count) if paid_six_count else 0.0
+
+    if len(pool_summaries) == 1:
+        current_pity = int(pool_summaries[0]["current_pity"])
+        max_pity = int(pool_summaries[0]["max_pity"])
+    else:
+        special_summary = next(
+            (s for s in pool_summaries if s["pool_type"] == "E_CharacterGachaPoolType_Special"),
+            None,
+        )
+        if special_summary is not None:
+            current_pity = int(special_summary["current_pity"])
+            max_pity = int(special_summary["max_pity"])
+        elif pool_summaries:
+            current_pity = int(pool_summaries[0]["current_pity"])
+            max_pity = int(pool_summaries[0]["max_pity"])
+        else:
+            current_pity = 0
+            max_pity = 80
+
+    if paid_six_count == 0:
         luck_label = "蓄力中"
+    elif max_pity <= 40:
+        if avg_six <= 18:
+            luck_label = "欧皇降临"
+        elif avg_six <= 26:
+            luck_label = "小欧"
+        elif avg_six <= 33:
+            luck_label = "平稳"
+        else:
+            luck_label = "非酋预警"
     elif avg_six <= 35:
         luck_label = "欧皇降临"
     elif avg_six <= 52:
@@ -370,11 +751,15 @@ def analyze_pulls(records: list[dict[str, Any]]) -> dict[str, Any]:
 
     return {
         "total": total,
+        "paid_total": paid_total,
+        "free_count": free_count,
         "six_count": six_count,
         "avg_six": avg_six,
         "current_pity": current_pity,
+        "max_pity": max_pity,
         "luck_label": luck_label,
         "six_stars": six_stars,
+        "pool_summaries": pool_summaries,
     }
 
 
