@@ -1,7 +1,13 @@
 """Endfield open-source ecosystem integrations."""
 
 from .ai_mcp import AiWikiService
-from .gacha import EndfieldGachaClient, analyze_pulls, parse_gacha_input, simulate_pulls
+from .gacha import (
+    EndfieldGachaClient,
+    GachaAuthError,
+    analyze_pulls,
+    parse_gacha_input,
+    simulate_pulls,
+)
 from .gamedata import EndfieldDataStore
 from .news import EndfieldNewsClient
 from .ocr import OcrClient
@@ -15,6 +21,7 @@ __all__ = [
     "EndfieldDataStore",
     "EndfieldGachaClient",
     "EndfieldNewsClient",
+    "GachaAuthError",
     "OcrClient",
     "ProductionPlanner",
     "PuzzleStore",

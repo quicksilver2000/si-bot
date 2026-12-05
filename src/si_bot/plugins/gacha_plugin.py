@@ -2,14 +2,152 @@
 
 from __future__ import annotations
 
+import asyncio
+import logging
+from typing import Any
+
 from si_bot.framework import BotRouter, CommandContext
-from si_bot.integrations import EndfieldGachaClient, analyze_pulls, simulate_pulls
+from si_bot.integrations import (
+    EndfieldGachaClient,
+    GachaAuthError,
+    SklandClient,
+    SklandError,
+    analyze_pulls,
+    simulate_pulls,
+)
 from si_bot.render import (
     render_gacha_card,
     render_gacha_sim_card,
     render_global_gacha_card,
     render_leaderboard_card,
+    render_qr_card,
 )
+
+logger = logging.getLogger(__name__)
+
+_ACTIVE_GACHA_QR_TASKS: dict[str, asyncio.Task[None]] = {}
+_QR_POLL_INTERVAL = 3.0
+_QR_POLL_ATTEMPTS = 60  # 60 * 3s = 180s (3 minutes)
+_PENDING_SCAN_STATUSES = frozenset({0, 1, 100, 101})
+_QR_KEYWORDS = frozenset({"扫码", "qr", "scan", "重新扫码", "重扫"})
+
+
+async def _save_and_reply_gacha(
+    ctx: CommandContext,
+    records: list[dict[str, Any]],
+    *,
+    nickname_hint: str = "",
+) -> None:
+    inserted = await ctx.db.insert_gacha_records(
+        ctx.event.user_openid,
+        ctx.event.group_openid,
+        records,
+    )
+    all_rows = await ctx.db.get_gacha_records(ctx.event.user_openid)
+    stats = analyze_pulls(all_rows)
+    acct = await ctx.db.get_skland_account(ctx.event.user_openid)
+    nickname = (acct["nickname"] if acct else "") or nickname_hint or ctx.event.user_openid[:8]
+    png = render_gacha_card(nickname, stats)
+    await ctx.reply_image(
+        png,
+        caption=f"同步完成！新增 {inserted} 条记录，累计 {len(all_rows)} 抽。",
+    )
+
+
+async def _try_refresh_skland_binding(
+    ctx: CommandContext,
+    skland: SklandClient,
+    hg_token: str,
+) -> None:
+    """Persist or refresh Skland binding after a successful QR scan (best-effort)."""
+    try:
+        existing = await ctx.db.get_skland_account(ctx.event.user_openid)
+        keep_auto_signin = bool(existing.get("auto_signin", 1)) if existing else True
+        cred, sign_token = await skland.exchange_token_to_cred(hg_token)
+        binding = await skland.get_endfield_binding(cred, sign_token)
+        await ctx.db.upsert_skland_account(
+            user_openid=ctx.event.user_openid,
+            hg_token=hg_token,
+            cred=cred,
+            sign_token=sign_token,
+            role_id=binding["role_id"],
+            server_id=binding["server_id"],
+            nickname=binding["nickname"],
+            auto_signin=keep_auto_signin,
+        )
+    except Exception as exc:
+        logger.warning("Skland binding refresh skipped during gacha QR sync: %s", exc)
+
+
+async def _start_gacha_qr_sync(ctx: CommandContext, client: EndfieldGachaClient) -> None:
+    skland: SklandClient | None = ctx.services.get("skland")  # type: ignore[assignment]
+    if skland is None:
+        await ctx.reply_text("扫码服务未就绪，请暂用 /抽卡同步 <抽卡链接或 u8_token>。")
+        return
+
+    old_task = _ACTIVE_GACHA_QR_TASKS.pop(ctx.event.user_openid, None)
+    if old_task and not old_task.done():
+        old_task.cancel()
+
+    try:
+        scan_id, scan_url = await skland.create_scan_login()
+    except SklandError as exc:
+        await ctx.reply_text(f"获取扫码二维码失败：{exc}")
+        return
+
+    qr_png = render_qr_card(
+        scan_url,
+        "终末地寻访记录扫码同步",
+        "请使用 森空岛 / 终末地 / 云·终末地 APP 扫码确认授权（3 分钟内有效，请勿转发他人）",
+    )
+    await ctx.reply_image(qr_png)
+
+    async def _poll_qr() -> None:
+        consecutive_errors = 0
+        try:
+            for _ in range(_QR_POLL_ATTEMPTS):
+                await asyncio.sleep(_QR_POLL_INTERVAL)
+                status, scan_code, msg = await skland.check_scan_status(scan_id)
+                if scan_code:
+                    hg_token = await skland.get_token_by_scan_code(scan_code)
+                    await _try_refresh_skland_binding(ctx, skland, hg_token)
+                    auth_info, records = await client.sync_all_pools_by_hg_token(hg_token)
+                    if not records:
+                        await ctx.reply_text(
+                            "扫码成功！但未查询到寻访记录（可能尚未抽卡或已超出官方记录保留期）。"
+                        )
+                        return
+                    await _save_and_reply_gacha(
+                        ctx,
+                        records,
+                        nickname_hint=auth_info.get("nickname", ""),
+                    )
+                    return
+                if status in _PENDING_SCAN_STATUSES:
+                    consecutive_errors = 0
+                    continue
+                if status == -1:
+                    consecutive_errors += 1
+                    if consecutive_errors < 3:
+                        continue
+                    await ctx.reply_text("扫码状态查询连续超时，请稍后重新发送 /抽卡同步 扫码。")
+                    return
+                detail = msg or f"状态码 {status}"
+                await ctx.reply_text(
+                    f"扫码二维码已过期或被取消（{detail}），请重新发送 /抽卡同步 扫码。"
+                )
+                return
+            await ctx.reply_text("扫码超时（3 分钟内未确认），请重新发送 /抽卡同步 扫码。")
+        except asyncio.CancelledError:
+            return
+        except Exception as exc:
+            logger.warning("Gacha QR poll failed: %s", exc)
+            await ctx.reply_text(f"扫码同步寻访记录失败：{exc}")
+        finally:
+            if _ACTIVE_GACHA_QR_TASKS.get(ctx.event.user_openid) is asyncio.current_task():
+                _ACTIVE_GACHA_QR_TASKS.pop(ctx.event.user_openid, None)
+
+    _ACTIVE_GACHA_QR_TASKS[ctx.event.user_openid] = asyncio.create_task(_poll_qr())
 
 
 def register_gacha_plugin(router: BotRouter) -> None:
@@ -17,19 +155,53 @@ def register_gacha_plugin(router: BotRouter) -> None:
 
     @router.command(
         "gacha_sync",
-        aliases=("抽卡同步", "同步抽卡"),
-        usage="/抽卡同步 <Token或链接>",
-        summary="从终末地抽卡记录链接/u8_token同步寻访历史",
+        aliases=("抽卡同步", "同步抽卡", "抽卡扫码", "扫码抽卡"),
+        usage="/抽卡同步 [扫码|链接或Token]",
+        summary="扫码/免扫码同步终末地寻访记录（支持直接扫码或粘贴链接）",
         category="寻访分析",
     )
     async def cmd_gacha_sync(ctx: CommandContext) -> None:
-        if not ctx.raw_args:
-            await ctx.reply_text("用法：/抽卡同步 <游戏抽卡记录链接 或 u8_token>")
+        client: EndfieldGachaClient = ctx.services["gacha"]
+        raw = ctx.raw_args.strip()
+
+        if raw.lower() in _QR_KEYWORDS:
+            await _start_gacha_qr_sync(ctx, client)
             return
 
-        client: EndfieldGachaClient = ctx.services["gacha"]
+        if not raw:
+            acct = await ctx.db.get_skland_account(ctx.event.user_openid)
+            if acct and acct.get("hg_token"):
+                await ctx.reply_text("已检测到绑定账号，正在自动同步寻访记录，请稍候...")
+                try:
+                    auth_info, records = await client.sync_all_pools_by_hg_token(
+                        str(acct["hg_token"]),
+                        role_id=str(acct.get("role_id") or ""),
+                    )
+                except GachaAuthError:
+                    await ctx.reply_text(
+                        "已绑定的通行证凭证已过期或失效，正在为你生成新的扫码二维码..."
+                    )
+                    await _start_gacha_qr_sync(ctx, client)
+                    return
+                except Exception as exc:
+                    await ctx.reply_text(f"抽卡记录拉取失败：{exc}")
+                    return
+
+                if not records:
+                    await ctx.reply_text("未查询到任何寻访记录，请确认游戏内已有寻访历史。")
+                    return
+                await _save_and_reply_gacha(
+                    ctx,
+                    records,
+                    nickname_hint=auth_info.get("nickname", ""),
+                )
+                return
+
+            await _start_gacha_qr_sync(ctx, client)
+            return
+
         try:
-            records = await client.sync_all_pools(ctx.raw_args)
+            records = await client.sync_all_pools(raw)
         except Exception as exc:
             await ctx.reply_text(f"抽卡记录拉取失败：{exc}")
             return
@@ -38,17 +210,7 @@ def register_gacha_plugin(router: BotRouter) -> None:
             await ctx.reply_text("未查询到任何寻访记录，请检查 Token 是否有效。")
             return
 
-        inserted = await ctx.db.insert_gacha_records(
-            ctx.event.user_openid,
-            ctx.event.group_openid,
-            records,
-        )
-        all_rows = await ctx.db.get_gacha_records(ctx.event.user_openid)
-        stats = analyze_pulls(all_rows)
-        acct = await ctx.db.get_skland_account(ctx.event.user_openid)
-        nickname = acct["nickname"] if acct else ctx.event.user_openid[:8]
-        png = render_gacha_card(nickname, stats)
-        await ctx.reply_image(png, caption=f"同步完成！新增 {inserted} 条记录，累计 {len(all_rows)} 抽。")
+        await _save_and_reply_gacha(ctx, records)
 
     @router.command(
         "gacha",
@@ -60,7 +222,7 @@ def register_gacha_plugin(router: BotRouter) -> None:
     async def cmd_gacha(ctx: CommandContext) -> None:
         rows = await ctx.db.get_gacha_records(ctx.event.user_openid)
         if not rows:
-            await ctx.reply_text("暂无抽卡记录，请先使用 /抽卡同步 <Token或链接>。")
+            await ctx.reply_text("暂无抽卡记录，请先发送 /抽卡同步（支持直接扫码或传入链接）。")
             return
         stats = analyze_pulls(rows)
         acct = await ctx.db.get_skland_account(ctx.event.user_openid)

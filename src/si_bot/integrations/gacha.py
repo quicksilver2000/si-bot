@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import logging
 import random
 import re
 from typing import Any
@@ -11,14 +12,33 @@ import aiohttp
 
 from si_bot.config import proxy_for_url
 
+logger = logging.getLogger(__name__)
+
 CN_GACHA_HOST = "https://ef-webview.hypergryph.com"
 GLOBAL_GACHA_HOST = "https://ef-webview.gryphline.com"
+HG_AS_BASE = "https://as.hypergryph.com"
+HG_BINDING_BASE = "https://binding-api-account-prod.hypergryph.com"
+HG_ACCOUNT_APP_CODE = "be36d44aa36bfb5b"
+GRYPHLINE_ACCOUNT_APP_CODE = "3dacefa138426cfe"
+
+OPTIONAL_CHAR_POOLS = frozenset(
+    {
+        "E_CharacterGachaPoolType_Joint",
+        "E_CharacterGachaPoolType_Rerun",
+    }
+)
 
 POOL_TYPES: dict[str, str] = {
     "E_CharacterGachaPoolType_Special": "限定特许",
+    "E_CharacterGachaPoolType_Joint": "附加寻访",
+    "E_CharacterGachaPoolType_Rerun": "重构寻访",
     "E_CharacterGachaPoolType_Standard": "常驻基准",
     "E_CharacterGachaPoolType_Beginner": "新手起航",
 }
+
+
+class GachaAuthError(RuntimeError):
+    """Raised when Hypergryph passport/U8 auth fails or token has expired."""
 
 _URL_EXTRACT_RE = re.compile(r"https?://ef-webview\.(?:hypergryph|gryphline)\.com\S+", re.I)
 
@@ -123,20 +143,189 @@ class EndfieldGachaClient:
 
         return records
 
+    async def exchange_hg_token_to_u8(
+        self,
+        hg_token: str,
+        *,
+        role_id: str = "",
+        as_base: str = HG_AS_BASE,
+        binding_base: str = HG_BINDING_BASE,
+        app_code: str = HG_ACCOUNT_APP_CODE,
+    ) -> dict[str, str]:
+        """Exchange a Hypergryph passport `hg_token` into an Endfield `u8_token` and role metadata."""
+        clean_token = hg_token.strip()
+        if not clean_token:
+            raise GachaAuthError("缺少鹰角通行证 Token")
+
+        # 1. grant: hg_token -> app oauth token (type=1 for Hypergryph game center auth)
+        grant_url = f"{as_base.rstrip('/')}/user/oauth2/v2/grant"
+        async with self._session.post(
+            grant_url,
+            json={"type": 1, "appCode": app_code, "token": clean_token},
+            proxy=proxy_for_url(grant_url, self._proxy_url, self._direct_domains),
+            timeout=aiohttp.ClientTimeout(total=15),
+        ) as resp:
+            grant_data = await resp.json(content_type=None)
+
+        if not isinstance(grant_data, dict):
+            raise GachaAuthError("通行证授权响应异常")
+        grant_code = grant_data.get("status") if "status" in grant_data else grant_data.get("code")
+        if grant_code != 0:
+            raise GachaAuthError(str(grant_data.get("msg") or "通行证授权失败或已过期"))
+        oauth_token = str(
+            (grant_data.get("data") or {}).get("token") or grant_data.get("token") or ""
+        ).strip()
+        if not oauth_token:
+            raise GachaAuthError("OAuth 响应缺少 token")
+
+        # 2. binding_list: locate Endfield uid + role metadata
+        binding_url = f"{binding_base.rstrip('/')}/account/binding/v1/binding_list"
+        async with self._session.get(
+            binding_url,
+            params={"token": oauth_token, "appCode": "endfield"},
+            proxy=proxy_for_url(binding_url, self._proxy_url, self._direct_domains),
+            timeout=aiohttp.ClientTimeout(total=15),
+        ) as resp:
+            binding_data = await resp.json(content_type=None)
+
+        if not isinstance(binding_data, dict) or binding_data.get("status") != 0:
+            msg = (
+                binding_data.get("msg")
+                if isinstance(binding_data, dict)
+                else "获取角色绑定列表失败"
+            )
+            raise GachaAuthError(str(msg or "获取角色绑定列表失败"))
+
+        extracted: list[dict[str, str]] = []
+        apps = (binding_data.get("data") or {}).get("list") or []
+        if isinstance(apps, list):
+            for app in apps:
+                if not isinstance(app, dict):
+                    continue
+                app_c = str(app.get("appCode") or "").lower()
+                app_n = str(app.get("appName") or "").lower()
+                if "endfield" not in app_c and "终末地" not in app_n and "endfield" not in app_n:
+                    continue
+                for b in app.get("bindingList") or app.get("binding_list") or []:
+                    if not isinstance(b, dict):
+                        continue
+                    uid = str(b.get("uid") or "").strip()
+                    if not uid:
+                        continue
+                    roles = b.get("roles") or []
+                    if isinstance(roles, list) and roles:
+                        for role in roles:
+                            if not isinstance(role, dict):
+                                continue
+                            rid = str(role.get("roleId") or role.get("role_id") or "").strip()
+                            nick = str(
+                                role.get("nickName") or role.get("nick_name") or ""
+                            ).strip()
+                            srv = str(
+                                role.get("serverId") or role.get("server_id") or "1"
+                            ).strip() or "1"
+                            extracted.append(
+                                {
+                                    "uid": uid,
+                                    "role_id": rid,
+                                    "nickname": nick,
+                                    "server_id": srv,
+                                }
+                            )
+                    else:
+                        extracted.append(
+                            {
+                                "uid": uid,
+                                "role_id": "",
+                                "nickname": "",
+                                "server_id": "1",
+                            }
+                        )
+
+        if not extracted:
+            raise GachaAuthError("未找到终末地游戏角色绑定，请确认该账号已创建角色")
+
+        selected = next(
+            (r for r in extracted if role_id and r["role_id"] == role_id),
+            extracted[0],
+        )
+
+        # 3. u8_token_by_uid: exchange uid + oauth_token -> ephemeral u8_token
+        u8_url = f"{binding_base.rstrip('/')}/account/binding/v1/u8_token_by_uid"
+        async with self._session.post(
+            u8_url,
+            json={"uid": selected["uid"], "token": oauth_token},
+            proxy=proxy_for_url(u8_url, self._proxy_url, self._direct_domains),
+            timeout=aiohttp.ClientTimeout(total=15),
+        ) as resp:
+            u8_data = await resp.json(content_type=None)
+
+        if not isinstance(u8_data, dict) or u8_data.get("status") != 0:
+            msg = u8_data.get("msg") if isinstance(u8_data, dict) else "获取抽卡 u8_token 失败"
+            raise GachaAuthError(str(msg or "获取抽卡 u8_token 失败"))
+
+        u8_token = str((u8_data.get("data") or {}).get("token") or "").strip()
+        if not u8_token:
+            raise GachaAuthError("u8_token 响应缺少 token")
+
+        return {**selected, "u8_token": u8_token}
+
     async def sync_all_pools(self, raw_input: str) -> list[dict[str, Any]]:
         """Sync character records across all Endfield pools."""
         host, token, server_id = parse_gacha_input(raw_input)
         if not token:
             raise ValueError("未能识别有效的抽卡 token 或链接")
 
+        return await self._sync_pools_with_u8(host=host, token=token, server_id=server_id)
+
+    async def sync_all_pools_by_hg_token(
+        self,
+        hg_token: str,
+        *,
+        role_id: str = "",
+        host: str = CN_GACHA_HOST,
+        as_base: str = HG_AS_BASE,
+        binding_base: str = HG_BINDING_BASE,
+        app_code: str = HG_ACCOUNT_APP_CODE,
+    ) -> tuple[dict[str, str], list[dict[str, Any]]]:
+        """Exchange `hg_token` to `u8_token` and sync all character gacha pools."""
+        auth_info = await self.exchange_hg_token_to_u8(
+            hg_token,
+            role_id=role_id,
+            as_base=as_base,
+            binding_base=binding_base,
+            app_code=app_code,
+        )
+        records = await self._sync_pools_with_u8(
+            host=host,
+            token=auth_info["u8_token"],
+            server_id=auth_info["server_id"],
+        )
+        return auth_info, records
+
+    async def _sync_pools_with_u8(
+        self,
+        *,
+        host: str,
+        token: str,
+        server_id: str,
+    ) -> list[dict[str, Any]]:
         all_records: list[dict[str, Any]] = []
         for pool_type in POOL_TYPES:
-            rows = await self.fetch_pool_records(
-                host=host,
-                token=token,
-                server_id=server_id,
-                pool_type=pool_type,
-            )
+            try:
+                rows = await self.fetch_pool_records(
+                    host=host,
+                    token=token,
+                    server_id=server_id,
+                    pool_type=pool_type,
+                )
+            except Exception as exc:
+                msg = str(exc).lower()
+                is_token_err = any(k in msg for k in ("token", "失效", "invalid", "过期"))
+                if pool_type in OPTIONAL_CHAR_POOLS and not is_token_err:
+                    logger.warning("Optional gacha pool %s skipped: %s", pool_type, exc)
+                    continue
+                raise
             all_records.extend(rows)
         return all_records
 
