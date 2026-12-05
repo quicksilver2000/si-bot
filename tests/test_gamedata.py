@@ -55,6 +55,10 @@ async def test_sync_from_github_compiles_compact_cache(tmp_path: Path) -> None:
             "112": "终结技充能",
             "113": "治疗加成",
             "114": "治愈",
+            "115": "能量淤积点",
+            "116": "重度能量淤积点·武陵城",
+            "117": "武陵",
+            "118": "武陵城",
         },
         "CharBattleTagTable.json": {
             "tag_09": {"id": 109, "text": ""},
@@ -117,6 +121,28 @@ async def test_sync_from_github_compiles_compact_cache(tmp_path: Path) -> None:
                 "primAttrTermIds": ["gat_agi"],
                 "secAttrTermIds": ["gat_atk", "gat_cri", "gat_aheal"],
                 "skillTermIds": ["gst_ult", "gst_heal"],
+            },
+            "world_energy_point_group05": {
+                "gameGroupName": {"id": 115, "text": ""},
+                "primAttrTermIds": ["gat_agi"],
+                "secAttrTermIds": ["gat_atk"],
+                "skillTermIds": ["gst_ult"],
+            },
+        },
+        "WorldEnergyPointTable.json": {
+            "world_energy_point05_1": {
+                "gameGroupId": "world_energy_point_group05",
+                "levelId": "map02_lv002",
+                "gameName": {"id": 116, "text": ""},
+            }
+        },
+        "LevelDescTable.json": {
+            "map02_lv002": {"showName": {"id": 118, "text": ""}},
+        },
+        "DomainDataTable.json": {
+            "domain_2": {
+                "domainName": {"id": 117, "text": ""},
+                "levelGroup": ["map02_lv002"],
             }
         },
         "FactoryBuildingTable.json": {"mc_1": {"name": {"id": 108, "text": ""}}},
@@ -145,7 +171,7 @@ async def test_sync_from_github_compiles_compact_cache(tmp_path: Path) -> None:
 
     assert stats["operators"] == 1
     assert stats["weapons"] == 2
-    assert stats["essence_zones"] == 1
+    assert stats["essence_zones"] == 2
     assert (cache_dir / "gamedata_index.json").is_file()
     assert store.find_operator("佩丽卡") is not None
     assert store.get_battle_tags()["tag_09"] == "寒冷附着"
@@ -156,7 +182,8 @@ async def test_sync_from_github_compiles_compact_cache(tmp_path: Path) -> None:
     assert glorious["name"] == "光荣记忆"
 
     esp = store.find_weapon_essence_spots("协议手杖")
-    assert esp is not None and len(esp["zones"]) == 1
+    assert esp is not None and len(esp["zones"]) == 2
+    assert {z["zone_name"] for z in esp["zones"]} == {"枢纽区测试点", "武陵 · 武陵城"}
 
     esp_glorious = store.find_weapon_essence_spots("光荣记忆")
     assert esp_glorious is not None and len(esp_glorious["zones"]) == 1
@@ -187,14 +214,23 @@ async def test_fetch_table_timeout_gives_descriptive_error(tmp_path: Path) -> No
     assert "超时" in msg
 
 
-def test_energy_point_zones_get_distinct_names_even_when_table_names_are_generic(
+def test_energy_point_zones_resolve_real_location_names_and_upgrade_caches(
     tmp_path: Path,
 ) -> None:
-    """EndfieldData names every energy point group `能量淤积点`; they must stay distinguishable."""
+    """Energy point groups resolve real map locations from WorldEnergyPoint/Level/Domain tables."""
     store = EndfieldDataStore(tmp_path / "cache")
     generic = {"id": 900, "text": ""}
     compiled = store.compile_tables(
-        i18n={"900": "能量淤积点", "901": "谷地刻写券", "902": "武陵刻写券"},
+        i18n={
+            "900": "能量淤积点",
+            "901": "谷地刻写券",
+            "902": "武陵刻写券",
+            "910": "四号谷地",
+            "911": "矿脉源区",
+            "912": "新地区",
+            "913": "重度能量淤积点·新地图",
+            "914": "备用地图名",
+        },
         char_tbl={},
         wpn_tbl={},
         equip_tbl={},
@@ -212,29 +248,73 @@ def test_energy_point_zones_get_distinct_names_even_when_table_names_are_generic
                 "gemCustomItemId": "item_gem_stable_energy_point_tundra",
                 "gemRandId": "item_gem_gold_ep_taiyuan_3",
             },
-            "world_energy_point_group09": {
+            "world_energy_point_group99": {
                 "gameGroupName": generic,
                 "gemCustomItemId": "item_gem_stable_energy_point_wuling",
-                "gemRandId": "item_gem_gold_ep_wuling_5",
+                "gemRandId": "item_gem_gold_ep_wuling_99",
+            },
+            "world_energy_point_group98": {
+                "gameGroupName": generic,
+                "gemCustomItemId": "item_gem_stable_energy_point_wuling",
+                "gemRandId": "item_gem_gold_ep_wuling_98",
+            },
+            "world_energy_point_group88": {
+                "gameGroupName": generic,
+                "gemCustomItemId": "item_gem_stable_energy_point_wuling",
+                "gemRandId": "item_gem_gold_ep_wuling_8",
             },
         },
         craft_tbl={},
         building_tbl={},
+        energy_point_tbl={
+            "world_energy_point03_1": {
+                "gameGroupId": "world_energy_point_group03",
+                "levelId": "map01_lv006",
+                "gameName": {"id": 900, "text": ""},
+            },
+            "world_energy_point99_1": {
+                "gameGroupId": "world_energy_point_group99",
+                "levelId": "map03_lv001",
+                "gameName": {"id": 913, "text": ""},
+            },
+            "world_energy_point98_1": {
+                "gameGroupId": "world_energy_point_group98",
+                "levelId": "map02_lv999",
+                "gameName": {"id": 900, "text": ""},
+            },
+        },
+        level_desc_tbl={
+            "map01_lv006": {"showName": {"id": 911, "text": ""}},
+            "map02_lv999": {"showName": {"id": 914, "text": ""}},
+        },
+        domain_tbl={
+            "domain_1": {"domainName": {"id": 910, "text": ""}, "levelGroup": ["map01_lv006"]},
+            "domain_3": {"domainName": {"id": 912, "text": ""}, "levelGroup": ["map03_lv001"]},
+        },
     )
     names = {z["id"]: z["name"] for z in compiled["essence_zones"]}
-    assert names["world_energy_point_group03"] == "四号谷地 · 淤积点03"
-    assert names["world_energy_point_group09"] == "武陵 · 淤积点05"
+    assert names["world_energy_point_group03"] == "四号谷地 · 矿脉源区"
+    assert names["world_energy_point_group99"] == "新地区 · 新地图"
+    assert names["world_energy_point_group98"] == "武陵 · 备用地图名"
+    assert names["world_energy_point_group88"] == "武陵 · 淤积点08"
 
-    # Caches synced before this fix still hold the generic name -> still distinguishable.
+    # Caches synced earlier (holding generic OR numbered placeholder names) upgrade on lookup.
     store.data = {
         "gems": {"attr_agi": {"name": "敏捷提升"}},
         "weapons": {},
         "essence_zones": [
+            {"id": "world_energy_point_group05", "name": "武陵 · 淤积点01", "prim_terms": ["attr_agi"]},
+            {"id": "world_energy_point_group07", "name": "武陵 · 淤积点03", "prim_terms": ["attr_agi"]},
+            {"id": "world_energy_point_group12", "name": "武陵 · 淤积点08", "prim_terms": ["attr_agi"]},
             {"id": "world_energy_point_group03", "name": "能量淤积点", "prim_terms": ["attr_agi"]},
-            {"id": "world_energy_point_group09", "name": "能量淤积点", "prim_terms": ["attr_agi"]},
         ],
     }
     res = store.find_weapon_essence_spots("敏捷提升")
     assert res is not None
     zone_names = [z["zone_name"] for z in res["zones"]]
-    assert zone_names == ["淤积点03", "淤积点09"]
+    assert zone_names == [
+        "武陵 · 武陵城",
+        "武陵 · 首墩",
+        "武陵 · 雪松林",
+        "四号谷地 · 矿脉源区",
+    ]

@@ -15,17 +15,63 @@ from si_bot.config import proxy_for_url
 
 logger = logging.getLogger(__name__)
 
-# EndfieldData gives every energy point group the same generic name, so build a distinct one.
-_GENERIC_ZONE_NAMES = frozenset({"", "能量淤积点"})
+# EndfieldData gives every energy point group the same generic name, so resolve real map locations.
+_GENERIC_ZONE_NAMES = frozenset({"", "能量淤积点", "重度能量淤积点"})
 _REGION_ALIASES = {"谷地": "四号谷地"}
+_KNOWN_ENERGY_POINT_NAMES: dict[str, str] = {
+    "world_energy_point_group01": "四号谷地 · 枢纽区",
+    "world_energy_point_group02": "四号谷地 · 源石研究园",
+    "world_energy_point_group03": "四号谷地 · 矿脉源区",
+    "world_energy_point_group04": "四号谷地 · 供能高地",
+    "world_energy_point_group05": "武陵 · 武陵城",
+    "world_energy_point_group06": "武陵 · 清波寨",
+    "world_energy_point_group07": "武陵 · 首墩",
+    "world_energy_point_group08": "武陵 · 试验园区",
+    "world_energy_point_group09": "武陵 · 藏剑谷",
+    "world_energy_point_group10": "武陵 · 应龙关",
+    "world_energy_point_group11": "武陵 · 北部禁区",
+    "world_energy_point_group12": "武陵 · 雪松林",
+    "world_energy_point_group13": "武陵 · 祀的画",
+    "world_energy_point_group14": "武陵 · 旧水坝",
+}
+_PLACEHOLDER_ZONE_NAME_RE = re.compile(r"^(?:.+\s*[·・]\s*)?淤积点\d*$")
 
 
-def _zone_display_name(gid: str, base: str, region_raw: str, rand_id: str) -> str:
-    """Return a distinguishable energy point name like `四号谷地 · 淤积点02`."""
-    if base not in _GENERIC_ZONE_NAMES and base != gid:
-        return base
+def _is_placeholder_zone_name(name: str, gid: str) -> bool:
+    s = name.strip()
+    return s in _GENERIC_ZONE_NAMES or s == gid or bool(_PLACEHOLDER_ZONE_NAME_RE.match(s))
+
+
+def _extract_zone_location_name(game_name: str, level_name: str) -> str:
+    """Extract sub-area location name from WorldEnergyPointTable `gameName` or LevelDesc."""
+    cleaned = game_name.strip()
+    if cleaned and cleaned not in _GENERIC_ZONE_NAMES:
+        stripped = re.sub(r"^(?:重度)?能量淤积点\s*[·・]\s*", "", cleaned).strip()
+        if stripped:
+            return stripped
+    return level_name.strip()
+
+
+def _zone_display_name(
+    gid: str,
+    base: str,
+    region_raw: str,
+    rand_id: str,
+    *,
+    location_name: str = "",
+) -> str:
+    """Return a real in-game energy point location name like `武陵 · 武陵城`."""
+    if base and not _is_placeholder_zone_name(base, gid):
+        return base.strip()
     region = region_raw.replace("刻写券", "").strip()
     region = _REGION_ALIASES.get(region, region)
+    loc = location_name.strip()
+    if loc:
+        if region and not re.match(rf"^{re.escape(region)}(?:\s*[·・]|$)", loc):
+            return f"{region} · {loc}"
+        return loc
+    if gid in _KNOWN_ENERGY_POINT_NAMES:
+        return _KNOWN_ENERGY_POINT_NAMES[gid]
     m = re.search(r"_(\d+)$", rand_id or "") or re.search(r"(\d+)$", gid)
     num = int(m.group(1)) if m else 0
     prefix = f"{region} · " if region else ""
@@ -265,10 +311,11 @@ class EndfieldDataStore:
                     }
                     if w_tags and w_tags.issubset(zone_all):
                         co_weapons.append(str(w.get("name", w.get("id", ""))))
-                zone_name = str(z.get("name") or z.get("id") or "未知淤积点")
-                if zone_name in _GENERIC_ZONE_NAMES:
-                    # Older synced caches stored the generic name; keep zones distinguishable.
-                    zone_name = _zone_display_name(str(z.get("id") or ""), zone_name, "", "")
+                zid = str(z.get("id") or "")
+                zone_name = str(z.get("name") or zid or "未知淤积点")
+                if _is_placeholder_zone_name(zone_name, zid):
+                    # Upgrade caches synced before real location names (both generic and numbered).
+                    zone_name = _zone_display_name(zid, "", "", "")
                 matched_zones.append(
                     {
                         "zone_name": zone_name,
@@ -360,6 +407,9 @@ class EndfieldDataStore:
             gem_tag_id_tbl,
             gem_wpn_tbl,
             energy_tbl,
+            energy_point_tbl,
+            level_desc_tbl,
+            domain_tbl,
             craft_tbl,
             building_tbl,
             battle_tag_tbl,
@@ -374,6 +424,9 @@ class EndfieldDataStore:
             self._fetch_table(session, api_base, "GemTagIdTable.json", sem=sem),
             self._fetch_table(session, api_base, "GemTagKeyToWeaponTable.json", sem=sem),
             self._fetch_table(session, api_base, "WorldEnergyPointGroupTable.json", sem=sem),
+            self._fetch_table(session, api_base, "WorldEnergyPointTable.json", sem=sem),
+            self._fetch_table(session, api_base, "LevelDescTable.json", sem=sem),
+            self._fetch_table(session, api_base, "DomainDataTable.json", sem=sem),
             self._fetch_table(session, api_base, "FactoryMachineCraftTable.json", sem=sem),
             self._fetch_table(session, api_base, "FactoryBuildingTable.json", sem=sem),
             self._fetch_table(session, api_base, "CharBattleTagTable.json", sem=sem),
@@ -398,6 +451,9 @@ class EndfieldDataStore:
             craft_tbl=craft_tbl,
             building_tbl=building_tbl,
             battle_tag_tbl=battle_tag_tbl,
+            energy_point_tbl=energy_point_tbl,
+            level_desc_tbl=level_desc_tbl,
+            domain_tbl=domain_tbl,
         )
         # Preserve seed calendar events if compiled doesn't include any
         if not compiled.get("calendar_events"):
@@ -427,6 +483,9 @@ class EndfieldDataStore:
         craft_tbl: dict[str, Any],
         building_tbl: dict[str, Any],
         battle_tag_tbl: dict[str, Any] | None = None,
+        energy_point_tbl: dict[str, Any] | None = None,
+        level_desc_tbl: dict[str, Any] | None = None,
+        domain_tbl: dict[str, Any] | None = None,
     ) -> dict[str, Any]:
         """Normalize raw EndfieldData TableCfg dicts into a compact queryable index."""
         # Reverse map weapon_id -> gem_tag_key
@@ -550,19 +609,58 @@ class EndfieldDataStore:
                     ),
                 }
 
+        level_to_domain: dict[str, str] = {}
+        if isinstance(domain_tbl, dict):
+            for dom in domain_tbl.values():
+                if not isinstance(dom, dict):
+                    continue
+                dname = _resolve_i18n(dom.get("domainName"), i18n, "")
+                if dname:
+                    for lid in dom.get("levelGroup") or []:
+                        level_to_domain[str(lid)] = dname
+
+        level_to_name: dict[str, str] = {}
+        if isinstance(level_desc_tbl, dict):
+            for lid, lv in level_desc_tbl.items():
+                if not isinstance(lv, dict):
+                    continue
+                lname = _resolve_i18n(lv.get("showName") or lv.get("levelName"), i18n, "")
+                if lname:
+                    level_to_name[str(lid)] = lname
+
+        group_loc_info: dict[str, tuple[str, str]] = {}
+        if isinstance(energy_point_tbl, dict):
+            for row in energy_point_tbl.values():
+                if not isinstance(row, dict):
+                    continue
+                gid = str(row.get("gameGroupId") or "")
+                if not gid:
+                    continue
+                lvl_id = str(row.get("levelId") or "")
+                gname = _resolve_i18n(row.get("gameName"), i18n, "")
+                loc = _extract_zone_location_name(gname, level_to_name.get(lvl_id, ""))
+                dom = level_to_domain.get(lvl_id, "")
+                if gid not in group_loc_info or (not group_loc_info[gid][0] and loc):
+                    group_loc_info[gid] = (loc, dom)
+
         zones_out: list[dict[str, Any]] = []
         if isinstance(energy_tbl, dict):
             for gid, z in energy_tbl.items():
                 if not isinstance(z, dict):
                     continue
+                loc_name, domain_name = group_loc_info.get(gid, ("", ""))
+                region_raw = domain_name or item_name_by_id.get(
+                    str(z.get("gemCustomItemId") or ""), ""
+                )
                 zones_out.append(
                     {
                         "id": gid,
                         "name": _zone_display_name(
                             gid,
                             _resolve_i18n(z.get("gameGroupName"), i18n, gid),
-                            item_name_by_id.get(str(z.get("gemCustomItemId") or ""), ""),
+                            region_raw,
                             str(z.get("gemRandId") or ""),
+                            location_name=loc_name,
                         ),
                         "prim_terms": [
                             term_to_tag.get(str(t), str(t)) for t in (z.get("primAttrTermIds") or [])

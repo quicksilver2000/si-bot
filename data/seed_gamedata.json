@@ -248,28 +248,28 @@
   "essence_zones": [
     {
       "id": "world_energy_point_group01",
-      "name": "枢纽区 · 能量淤积点",
+      "name": "四号谷地 · 枢纽区",
       "prim_terms": ["attr_agi", "attr_str", "attr_will", "attr_wisd", "attr_main"],
       "sec_terms": ["attr_atk", "attr_firedam", "attr_heal"],
       "skill_terms": ["burst", "skill", "heal"]
     },
     {
       "id": "world_energy_point_group02",
-      "name": "源石研究园 · 能量淤积点",
+      "name": "四号谷地 · 源石研究园",
       "prim_terms": ["attr_str", "attr_wisd", "attr_main"],
       "sec_terms": ["attr_atk", "attr_firedam"],
       "skill_terms": ["burst", "skill"]
     },
     {
       "id": "world_energy_point_group03",
-      "name": "矿脉源区 · 能量淤积点",
+      "name": "四号谷地 · 矿脉源区",
       "prim_terms": ["attr_str", "attr_agi", "attr_will"],
       "sec_terms": ["attr_atk", "attr_heal"],
       "skill_terms": ["skill", "heal"]
     },
     {
       "id": "world_energy_point_group04",
-      "name": "供能高地 · 能量淤积点",
+      "name": "四号谷地 · 供能高地",
       "prim_terms": ["attr_agi", "attr_wisd", "attr_main"],
       "sec_terms": ["attr_atk", "attr_firedam"],
       "skill_terms": ["burst"]
