@@ -828,8 +828,9 @@ def render_production_card(
         + [1]
     )
 
-    node_w = 216 if num_cols <= 4 else (198 if num_cols == 5 else 182)
-    node_h = max(106, 44 + max_deg * 18)
+    has_gas_drive = any(float(n.get("gas_drive_rate") or 0) > 0 for n in nodes_by_name.values())
+    node_w = 218 if num_cols <= 4 else (208 if num_cols == 5 else 204)
+    node_h = max(122 if has_gas_drive else 106, 44 + max_deg * 18)
     col_gap = 86 if num_cols <= 5 else 76
     row_gap = 20
 
@@ -931,7 +932,15 @@ def render_production_card(
         ("目标产物", GREEN),
     ]
     if has_env:
-        legend_items.append(("稳定环境", PURPLE))
+        env_labels_used = {
+            str(n.get("env_label") or "") for n in nodes_by_name.values() if n.get("env_label")
+        }
+        env_legend_txt = (
+            "特定气体环境"
+            if len(env_labels_used) > 1
+            else next(iter(env_labels_used), "稳定环境")
+        )
+        legend_items.append((env_legend_txt, PURPLE))
     if has_cycle:
         legend_items.append(("循环截断", RED))
     lx = width - 42
@@ -1092,11 +1101,15 @@ def render_production_card(
         avail_text_w = (nx1 - nx0) - 68
         disp_name = _truncate_px(draw, n_name, title_font, avail_text_w)
         draw.text((nx0 + 62, ny0 + 11), disp_name, font=title_font, fill=TEXT)
-        rate_str = f"{_fmt_prod_rate(float(node.get('rate', 0.0) or 0.0))} /min"
-        rate_font = get_font(13)
-        draw.text((nx0 + 62, ny0 + 34), rate_str, font=rate_font, fill=accent)
         env_label = str(node.get("env_label") or "").strip()
         formation = str(node.get("formation_badge") or node.get("formation") or "").strip()
+        rate_str = (
+            f"{_fmt_prod_rate(float(node.get('rate', 0.0) or 0.0))}/m"
+            if (env_label or formation)
+            else f"{_fmt_prod_rate(float(node.get('rate', 0.0) or 0.0))} /min"
+        )
+        rate_font = get_font(13)
+        draw.text((nx0 + 62, ny0 + 34), rate_str, font=rate_font, fill=accent)
         if env_label or formation:
             rw = int(draw.textlength(rate_str, font=rate_font))
             efont = get_font(10)
@@ -1151,6 +1164,29 @@ def render_production_card(
             )
             m_disp = _truncate_px(draw, m_label, get_font(12), max(40, m_max_w))
             draw.text((nx0 + 44, div_y + 13), m_disp, font=get_font(12), fill=TEXT)
+
+            gas_drv = float(node.get("gas_drive_rate") or 0.0)
+            if gas_drv > 0:
+                gas_item = str(node.get("gas_drive_item") or "息壤气")
+                drv_txt = (
+                    f"气驱: {gas_item} 共{_fmt_prod_rate(gas_drv)}/m"
+                    if is_shared
+                    else f"气驱: {gas_item} {_fmt_prod_rate(gas_drv)}/m"
+                )
+                drv_box_y0 = div_y + 37
+                draw.rectangle(
+                    [(nx0 + 12, drv_box_y0), (nx1 - 10, drv_box_y0 + 18)],
+                    fill=(18, 34, 46),
+                    outline=(36, 98, 128),
+                    width=1,
+                )
+                draw.text(
+                    (nx0 + 18, drv_box_y0 + 9),
+                    _truncate_px(draw, drv_txt, get_font(11), (nx1 - nx0) - 34),
+                    font=get_font(11),
+                    fill=CYAN,
+                    anchor="lm",
+                )
         elif kind == "cycle" or node.get("has_cycle"):
             draw.rectangle([(nx0 + 12, div_y + 9), (nx0 + 104, div_y + 31)], fill=(46, 22, 26), outline=RED, width=1)
             draw.text((nx0 + 58, div_y + 20), "循环配方截断", font=get_font(12), fill=RED, anchor="mm")
@@ -1265,6 +1301,8 @@ def render_production_card(
                 draw.rectangle([(row_x0, iy), (row_x1, iy + row_h - 4)], fill=PANEL_ALT)
             r_name = str(raw.get("item") or "")
             r_rate = float(raw.get("rate", 0.0) or 0.0)
+            r_ing = float(raw.get("ingredient_rate", 0.0) or 0.0)
+            r_drv = float(raw.get("drive_rate", 0.0) or 0.0)
             _draw_icon_or_monogram(
                 img,
                 draw,
@@ -1274,15 +1312,31 @@ def render_production_card(
                 CYAN,
                 font_size=12,
             )
-            draw.text((row_x0 + 52, iy + 24), r_name, font=get_font(15), fill=TEXT, anchor="lm")
             r_src = str(raw.get("source_tag") or "").strip()
-            if r_src:
-                rw = int(draw.textlength(r_name, font=get_font(15)))
-                sfont = get_font(11)
-                sw = int(draw.textlength(r_src, font=sfont)) + 12
-                sx0 = row_x0 + 52 + rw + 8
-                draw.rectangle([(sx0, iy + 15), (sx0 + sw, iy + 33)], fill=(18, 34, 46), outline=CYAN, width=1)
-                draw.text((sx0 + sw // 2, iy + 24), r_src, font=sfont, fill=CYAN, anchor="mm")
+            if r_drv > 0:
+                draw.text((row_x0 + 52, iy + 7), r_name, font=get_font(15), fill=TEXT)
+                if r_src:
+                    rw = int(draw.textlength(r_name, font=get_font(15)))
+                    sfont = get_font(11)
+                    sw = int(draw.textlength(r_src, font=sfont)) + 12
+                    sx0 = row_x0 + 52 + rw + 8
+                    draw.rectangle([(sx0, iy + 6), (sx0 + sw, iy + 24)], fill=(18, 34, 46), outline=CYAN, width=1)
+                    draw.text((sx0 + sw // 2, iy + 15), r_src, font=sfont, fill=CYAN, anchor="mm")
+                sub_raw = (
+                    f"原料 {_fmt_prod_rate(r_ing)}/m + 设备气驱 {_fmt_prod_rate(r_drv)}/m"
+                    if r_ing > 0
+                    else f"明晦炉气驱 {_fmt_prod_rate(r_drv)}/m"
+                )
+                draw.text((row_x0 + 52, iy + 28), sub_raw, font=get_font(12), fill=CYAN)
+            else:
+                draw.text((row_x0 + 52, iy + 24), r_name, font=get_font(15), fill=TEXT, anchor="lm")
+                if r_src:
+                    rw = int(draw.textlength(r_name, font=get_font(15)))
+                    sfont = get_font(11)
+                    sw = int(draw.textlength(r_src, font=sfont)) + 12
+                    sx0 = row_x0 + 52 + rw + 8
+                    draw.rectangle([(sx0, iy + 15), (sx0 + sw, iy + 33)], fill=(18, 34, 46), outline=CYAN, width=1)
+                    draw.text((sx0 + sw // 2, iy + 24), r_src, font=sfont, fill=CYAN, anchor="mm")
             draw.text((row_x1 - 10, iy + 24), f"{r_rate:.2f} /min", font=get_font(16), fill=CYAN, anchor="rm")
             iy += row_h
 

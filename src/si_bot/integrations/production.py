@@ -396,6 +396,7 @@ class ProductionPlanner:
         machine_formation_map: dict[tuple[str, str], str] = {}
         formation_items: dict[str, str] = {}  # item_name -> formation ("阵列·明" / "阵列·晦" / "阵列·衡")
         raw_totals: dict[str, float] = {}
+        drive_gas_totals: dict[str, float] = {}
         raw_sources: dict[str, str] = {}
         tree_lines: list[str] = []
         node_info: dict[str, dict[str, Any]] = {}
@@ -417,6 +418,8 @@ class ProductionPlanner:
                     "count": 0,
                     "power": 0,
                     "gas_rate": 0.0,
+                    "gas_drive_rate": 0.0,
+                    "gas_drive_item": "",
                     "time_sec": 0.0,
                     "gas_env": 0,
                     "env_label": "",
@@ -593,7 +596,6 @@ class ProductionPlanner:
                 layers_req[f_type] = lvl * int(spec["layers_mult"])
 
             total_gas_rate = 0.0
-            node_gas_share: dict[str, float] = {}
 
             def _badge_for(f_type: str) -> str:
                 spec = FORMATION_SPECS[f_type]
@@ -617,11 +619,12 @@ class ProductionPlanner:
                     node["exact"] = float(dual_cnt)
                     node["power"] = 0
                     node["gas_rate"] = per_node_gas
+                    node["gas_drive_rate"] = dual_gas
+                    node["gas_drive_item"] = GAS_SOURCE_ITEM
                     node["formation_level"] = eff_level[f_type]
                     node["formation_prob"] = eff_prob[f_type]
                     node["formation_badge"] = badge
                     node["shared_machine"] = True
-                    node_gas_share[f_item] = node_gas_share.get(f_item, 0.0) + per_node_gas
                 pct = int(round(min(eff_prob["阵列·明"], eff_prob["阵列·晦"]) * 100))
                 machines_out.append(
                     {
@@ -655,11 +658,12 @@ class ProductionPlanner:
                         node["exact"] = float(cnt)
                         node["power"] = 0
                         node["gas_rate"] = per_node_gas
+                        node["gas_drive_rate"] = f_gas
+                        node["gas_drive_item"] = GAS_SOURCE_ITEM
                         node["formation_level"] = eff_level[f_type]
                         node["formation_prob"] = eff_prob[f_type]
                         node["formation_badge"] = badge
                         node["shared_machine"] = len(items_grp) > 1
-                        node_gas_share[f_item] = node_gas_share.get(f_item, 0.0) + per_node_gas
                     machines_out.append(
                         {
                             "item": " / ".join(items_grp),
@@ -690,11 +694,12 @@ class ProductionPlanner:
                     node["exact"] = float(cnt)
                     node["power"] = 0
                     node["gas_rate"] = per_node_gas
+                    node["gas_drive_rate"] = f_gas
+                    node["gas_drive_item"] = GAS_SOURCE_ITEM
                     node["formation_level"] = eff_level["阵列·衡"]
                     node["formation_prob"] = eff_prob["阵列·衡"]
                     node["formation_badge"] = badge
                     node["shared_machine"] = len(items_grp) > 1
-                    node_gas_share[f_item] = node_gas_share.get(f_item, 0.0) + per_node_gas
                 machines_out.append(
                     {
                         "item": " / ".join(items_grp),
@@ -711,17 +716,10 @@ class ProductionPlanner:
                 )
 
             if total_gas_rate > 0:
-                raw_totals[GAS_SOURCE_ITEM] = raw_totals.get(GAS_SOURCE_ITEM, 0.0) + total_gas_rate
+                drive_gas_totals[GAS_SOURCE_ITEM] = (
+                    drive_gas_totals.get(GAS_SOURCE_ITEM, 0.0) + total_gas_rate
+                )
                 raw_sources[GAS_SOURCE_ITEM] = "地图采集"
-                gas_node = _ensure_node(GAS_SOURCE_ITEM, "raw", GAS_SOURCE_ITEM_ID)
-                gas_node["rate"] += total_gas_rate
-                gas_node["source_tag"] = "地图采集"
-                for f_item, g_share in node_gas_share.items():
-                    ek = (GAS_SOURCE_ITEM, f_item)
-                    edge_totals[ek] = edge_totals.get(ek, 0.0) + g_share
-                    deps = reverse_deps.setdefault(f_item, [])
-                    if GAS_SOURCE_ITEM not in deps:
-                        deps.append(GAS_SOURCE_ITEM)
                 tree_lines.append(
                     f"  ├─ {GAS_SOURCE_ITEM}: {total_gas_rate:.2f}/min [明晦炉气驱 · 地图采集]"
                 )
@@ -736,24 +734,32 @@ class ProductionPlanner:
                     "阵列·衡(明+晦叠加): 1阶40%(2炉/12气) · 2阶80%(4炉/24气)"
                 )
             if "阵列·明" in by_formation and "阵列·晦" in by_formation:
-                formation_notes.append("双面分影明晦炉共用明/晦各1阵(每台6/m) | 息壤气按地图采集计")
+                formation_notes.append(
+                    "双面分影明晦炉共用明/晦各1阵(每台气驱6/m) · 气驱息壤气已计入左下角与右下角总消耗"
+                )
             elif any(p < 1.0 for p in eff_prob.values()):
-                formation_notes.append("未满100%转化需分流回流 | 息壤气按地图采集计")
+                formation_notes.append(
+                    "未满100%转化需分流回流 · 气驱息壤气已计入设备标牌与总消耗（地图采集）"
+                )
             else:
-                formation_notes.append("息壤气消耗按地图气体收集泵采集计（不展开工业合成）")
+                formation_notes.append(
+                    "明晦炉气驱消耗已在机器节点直接标注并计入总原料消耗（地图采集）"
+                )
 
-        raw_out = [
-            {
+        raw_out: list[dict[str, Any]] = []
+        for name in sorted(set(raw_totals) | set(drive_gas_totals)):
+            ing_rate = raw_totals.get(name, 0.0)
+            drv_rate = drive_gas_totals.get(name, 0.0)
+            row: dict[str, Any] = {
                 "item": name,
-                "rate": rate,
-                **(
-                    {"source_tag": raw_sources[name]}
-                    if name in raw_sources
-                    else {}
-                ),
+                "rate": ing_rate + drv_rate,
             }
-            for name, rate in sorted(raw_totals.items(), key=lambda kv: kv[0])
-        ]
+            if drv_rate > 0:
+                row["ingredient_rate"] = ing_rate
+                row["drive_rate"] = drv_rate
+            if name in raw_sources:
+                row["source_tag"] = raw_sources[name]
+            raw_out.append(row)
 
         # Build strictly left-to-right topological layers from target backwards
         dist_from_target: dict[str, int] = {target: 0}

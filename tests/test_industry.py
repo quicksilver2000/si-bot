@@ -129,12 +129,19 @@ def test_production_planner_prefers_synthesis_over_phase_transmuter(tmp_path: Pa
     assert ming_node["formation_badge"] == "4阶·明 100%"
     assert ming_node["count"] == 4
     assert ming_node["power"] == 0
+    assert abs(ming_node["gas_drive_rate"] - 24.0) < 1e-6
     assert hui_node["machine"] == "分影明晦炉"
     assert hui_node["formation_badge"] == "4阶·晦 100%"
     assert heavy_node["machine"] == "平衡炉"
 
+    # Drive-only 息壤气 must NOT appear as a flowchart node or wire edge
+    assert not any(n["item"] == "息壤气" for n in plan["graph"]["nodes"])
+    assert not any(e["from"] == "息壤气" for e in plan["graph"]["edges"])
+
     raw_map = {r["item"]: r for r in plan["raw_inputs"]}
     assert abs(raw_map["息壤气"]["rate"] - 24.0) < 1e-6
+    assert abs(raw_map["息壤气"]["drive_rate"] - 24.0) < 1e-6
+    assert abs(raw_map["息壤气"]["ingredient_rate"] - 0.0) < 1e-6
     assert raw_map["息壤气"]["source_tag"] == "地图采集"
     assert plan["formation_notes"]
 
@@ -156,6 +163,57 @@ def test_production_planner_prefers_synthesis_over_phase_transmuter(tmp_path: Pa
     assert heng_node["formation_badge"] == "2阶·衡 80%"
     assert heng_node["count"] == 4
     assert abs(next(r["rate"] for r in heng_plan["raw_inputs"] if r["item"] == "息壤气") - 24.0) < 1e-6
+
+
+def test_production_planner_separates_ingredient_gas_from_drive_gas(tmp_path: Path) -> None:
+    base_file = tmp_path / "base.json"
+    base_file.write_text('{"machines": {}, "raw_items": ["清水"], "recipes": []}', encoding="utf-8")
+    planner = ProductionPlanner(base_file)
+    planner.merge_recipes(
+        {
+            "machines": {
+                "气体反应炉": {"id": "gas_reactor_1", "power": 50},
+                "平衡炉": {"id": "magic_balancer_1", "power": 50},
+            },
+            "recipes": [
+                {
+                    "formula_id": "formation_magic_ming_1",
+                    "output": "明状息壤",
+                    "output_qty": 1,
+                    "time_sec": 2,
+                    "machine": "平衡炉",
+                    "machine_id": "magic_balancer_1",
+                    "inputs": {"息壤": 1},
+                },
+                {
+                    "formula_id": "gas_reactor_test",
+                    "output": "气态灼铜",
+                    "output_qty": 1,
+                    "time_sec": 2,
+                    "gas_env": 3,
+                    "machine": "气体反应炉",
+                    "machine_id": "gas_reactor_1",
+                    "inputs": {"明状息壤": 1, "息壤气": 1},
+                },
+            ],
+        }
+    )
+
+    plan = planner.solve("气态灼铜", 30.0)
+    gas_nodes = [n for n in plan["graph"]["nodes"] if n["item"] == "息壤气"]
+    assert len(gas_nodes) == 1
+    # Graph node rate and edge reflect ONLY the 30/min ingredient flow into 气态灼铜
+    assert abs(gas_nodes[0]["rate"] - 30.0) < 1e-6
+    gas_edges = [e for e in plan["graph"]["edges"] if e["from"] == "息壤气"]
+    assert len(gas_edges) == 1
+    assert gas_edges[0]["to"] == "气态灼铜"
+    assert abs(gas_edges[0]["rate"] - 30.0) < 1e-6
+
+    # Raw summary combines 30 ingredient + 24 furnace drive = 54/min total
+    gas_raw = next(r for r in plan["raw_inputs"] if r["item"] == "息壤气")
+    assert abs(gas_raw["ingredient_rate"] - 30.0) < 1e-6
+    assert abs(gas_raw["drive_rate"] - 24.0) < 1e-6
+    assert abs(gas_raw["rate"] - 54.0) < 1e-6
 
 
 def test_production_planner_selects_highest_efficiency_stable_env_and_crop_recipe(
