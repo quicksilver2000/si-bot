@@ -127,6 +127,9 @@ docker compose --profile mcp up -d
 
 ## 本地开发与测试
 
+- 深入理解系统架构、模块清单与数据流：[`docs/PROJECT_OVERVIEW.md`](docs/PROJECT_OVERVIEW.md)
+- 新设备环境搭建、扩展开发规范与 AI 协作引导：[`docs/DEVELOPMENT_GUIDE.md`](docs/DEVELOPMENT_GUIDE.md)
+
 ```bash
 python -m venv .venv
 # Windows: .venv\Scripts\activate
