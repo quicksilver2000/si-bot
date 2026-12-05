@@ -3,11 +3,14 @@
 from __future__ import annotations
 
 import asyncio
+import re
 
 from si_bot.framework import BotRouter, CommandContext
 from si_bot.integrations import EndfieldDataStore, ProductionPlanner, WarfarinWikiClient
 from si_bot.integrations.production import gas_env_label
 from si_bot.render import render_production_card
+
+_FORMATION_LVL_RE = re.compile(r"^(?:lv?\.?)?([1-4])[阶级]?$", re.IGNORECASE)
 
 
 def register_industry_plugin(router: BotRouter) -> None:
@@ -16,8 +19,8 @@ def register_industry_plugin(router: BotRouter) -> None:
     @router.command(
         "prod",
         aliases=("合成查询", "产线", "工厂", "计算"),
-        usage="/合成查询 <物品> [速率]",
-        summary="查询完整合成途径与AIC产线设备/功耗配平",
+        usage="/合成查询 <物品> [速率] [1-4阶]",
+        summary="查询完整合成途径与AIC产线设备/功耗/气驱配平",
         category="工业产线",
     )
     async def cmd_prod(ctx: CommandContext) -> None:
@@ -25,21 +28,31 @@ def register_industry_plugin(router: BotRouter) -> None:
         if not ctx.args:
             supported = "、".join(planner.list_items())
             await ctx.reply_text(
-                f"用法：/产线 <物品名> [目标速率/min]\n当前内置物品：{supported}"
+                f"用法：/合成查询 <物品名> [目标速率/min] [1-4阶]\n当前内置物品：{supported}"
             )
             return
 
         item_query = ctx.args[0]
         rate = 6.0
-        if len(ctx.args) >= 2:
+        formation_level: int | None = None
+        for extra in ctx.args[1:]:
+            lvl_m = _FORMATION_LVL_RE.match(extra.strip())
+            if lvl_m and not extra.strip().isdigit():
+                formation_level = int(lvl_m.group(1))
+                continue
             try:
-                rate = float(ctx.args[1])
+                rate = float(extra)
             except ValueError:
-                await ctx.reply_text("产量速率必须是数字，例如：/产线 初级源石电池 12")
-                return
+                if lvl_m:
+                    formation_level = int(lvl_m.group(1))
+                else:
+                    await ctx.reply_text(
+                        "参数格式错误，示例：/合成查询 重息壤 6 4阶 或 /合成查询 初级源石电池 12"
+                    )
+                    return
 
         try:
-            plan = planner.solve(item_query, rate)
+            plan = planner.solve(item_query, rate, formation_level=formation_level)
         except (KeyError, ValueError) as exc:
             await ctx.reply_text(str(exc))
             return
@@ -79,7 +92,7 @@ def register_industry_plugin(router: BotRouter) -> None:
                         str(m_meta.get("id") or ""),
                     )
                 iname = str(m.get("item") or "")
-                if iname:
+                if iname and " / " not in iname:
                     item_hints.setdefault(iname, "")
 
             for raw in plan.get("raw_inputs") or []:

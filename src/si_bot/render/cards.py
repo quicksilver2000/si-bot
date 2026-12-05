@@ -843,8 +843,10 @@ def render_production_card(
     content_span_w = num_cols * node_w + max(0, num_cols - 1) * col_gap
     diag_start_x = (width - content_span_w) // 2
 
+    formation_notes: list[str] = [str(x) for x in (plan.get("formation_notes") or []) if x][:3]
+    notes_h = (10 + len(formation_notes) * 20) if formation_notes else 0
     diag_body_h = max(170, max_rows * node_h + max(0, max_rows - 1) * row_gap + 40 + top_bus_pad)
-    diag_panel_h = 54 + diag_body_h + 16
+    diag_panel_h = 54 + diag_body_h + notes_h + 16
 
     kpi_h = 74
     row_h = 52
@@ -944,7 +946,7 @@ def render_production_card(
 
     # Inner dark blueprint viewport
     vp_x0, vp_y0 = 38, y + 48
-    vp_x1, vp_y1 = width - 38, y + diag_panel_h - 14
+    vp_x1, vp_y1 = width - 38, y + diag_panel_h - 14 - notes_h
     draw.rectangle([(vp_x0, vp_y0), (vp_x1, vp_y1)], fill=(15, 18, 24), outline=(36, 42, 52), width=1)
     for gx in range(vp_x0 + 24, vp_x1, 32):
         for gy in range(vp_y0 + 24, vp_y1, 32):
@@ -1094,7 +1096,7 @@ def render_production_card(
         rate_font = get_font(13)
         draw.text((nx0 + 62, ny0 + 34), rate_str, font=rate_font, fill=accent)
         env_label = str(node.get("env_label") or "").strip()
-        formation = str(node.get("formation") or "").strip()
+        formation = str(node.get("formation_badge") or node.get("formation") or "").strip()
         if env_label or formation:
             rw = int(draw.textlength(rate_str, font=rate_font))
             efont = get_font(10)
@@ -1129,7 +1131,8 @@ def render_production_card(
             )
             exact_val = float(node.get("exact", 0.0) or 0.0)
             count_val = int(node.get("count", 0) or 0)
-            cnt_txt = f"×{count_val}台"
+            is_shared = bool(node.get("shared_machine"))
+            cnt_txt = f"共用{count_val}台" if is_shared else f"×{count_val}台"
             cnt_font = get_font(12)
             cw = int(draw.textlength(cnt_txt, font=cnt_font)) + 12
             draw.rectangle(
@@ -1143,7 +1146,7 @@ def render_production_card(
             m_max_w = (nx1 - 16 - cw) - (nx0 + 44)
             m_label = (
                 f"{m_name} ({_fmt_prod_rate(exact_val)})"
-                if abs(exact_val - count_val) > 0.01 and exact_val > 0
+                if (not is_shared) and abs(exact_val - count_val) > 0.01 and exact_val > 0
                 else m_name
             )
             m_disp = _truncate_px(draw, m_label, get_font(12), max(40, m_max_w))
@@ -1152,8 +1155,17 @@ def render_production_card(
             draw.rectangle([(nx0 + 12, div_y + 9), (nx0 + 104, div_y + 31)], fill=(46, 22, 26), outline=RED, width=1)
             draw.text((nx0 + 58, div_y + 20), "循环配方截断", font=get_font(12), fill=RED, anchor="mm")
         else:
-            draw.rectangle([(nx0 + 12, div_y + 9), (nx0 + 114, div_y + 31)], fill=(18, 34, 46), outline=CYAN, width=1)
-            draw.text((nx0 + 63, div_y + 20), "基础原料输入", font=get_font(12), fill=CYAN, anchor="mm")
+            raw_badge = str(node.get("source_tag") or "基础原料输入")
+            badge_w_px = max(84, int(draw.textlength(raw_badge, font=get_font(12))) + 20)
+            draw.rectangle([(nx0 + 12, div_y + 9), (nx0 + 12 + badge_w_px, div_y + 31)], fill=(18, 34, 46), outline=CYAN, width=1)
+            draw.text((nx0 + 12 + badge_w_px // 2, div_y + 20), raw_badge, font=get_font(12), fill=CYAN, anchor="mm")
+
+    if formation_notes:
+        ny_note = vp_y1 + 8
+        note_font = get_font(12)
+        for note in formation_notes:
+            draw.text((vp_x0 + 6, ny_note), f"◆ {note}", font=note_font, fill=MUTED)
+            ny_note += 20
 
     y += diag_panel_h + 16
 
@@ -1202,11 +1214,20 @@ def render_production_card(
                     draw.rectangle([(ex0, my + 6), (ex0 + ew, my + 24)], fill=tag_bg, outline=tag_col, width=1)
                     draw.text((ex0 + ew // 2, my + 15), tag_txt, font=efont, fill=tag_col, anchor="mm")
                     ex0 += ew + 6
-            m_sub = f"×{m_cnt} 台 (精确 {m_exact:.2f})"
+            m_gas = float(m.get("gas_rate", 0.0) or 0.0)
+            m_shared = bool(m.get("shared"))
+            m_sub = (
+                f"×{m_cnt} 台 (双面共用投影)"
+                if m_shared
+                else f"×{m_cnt} 台 (精确 {m_exact:.2f})"
+            )
             draw.text((row_x0 + 52, my + 28), m_sub, font=get_font(12), fill=YELLOW)
 
-            # Right side: output item icon + name + power
-            if m_pwr == 0 and m_form:
+            # Right side: output item icon + name + power/gas
+            if m_gas > 0:
+                pwr_txt = f"气驱 {_fmt_prod_rate(m_gas)}/m"
+                pwr_col = CYAN
+            elif m_pwr == 0 and m_form:
                 pwr_txt = "气驱 0 kW"
                 pwr_col = CYAN
             else:
@@ -1218,11 +1239,12 @@ def render_production_card(
             out_disp = _truncate_px(draw, o_item, get_font(14), max(70, item_chip_right - (row_x0 + 215)))
             out_w = int(draw.textlength(out_disp, font=get_font(14)))
             draw.text((item_chip_right, my + 24), out_disp, font=get_font(14), fill=MUTED, anchor="rm")
+            out_icon = item_icon_map.get(o_item) or item_icon_map.get(o_item.split(" / ")[0])
             _draw_icon_or_monogram(
                 img,
                 draw,
                 (item_chip_right - out_w - 30, my + 12, item_chip_right - out_w - 6, my + 36),
-                item_icon_map.get(o_item),
+                out_icon,
                 o_item,
                 GREEN,
                 font_size=10,
@@ -1253,10 +1275,18 @@ def render_production_card(
                 font_size=12,
             )
             draw.text((row_x0 + 52, iy + 24), r_name, font=get_font(15), fill=TEXT, anchor="lm")
+            r_src = str(raw.get("source_tag") or "").strip()
+            if r_src:
+                rw = int(draw.textlength(r_name, font=get_font(15)))
+                sfont = get_font(11)
+                sw = int(draw.textlength(r_src, font=sfont)) + 12
+                sx0 = row_x0 + 52 + rw + 8
+                draw.rectangle([(sx0, iy + 15), (sx0 + sw, iy + 33)], fill=(18, 34, 46), outline=CYAN, width=1)
+                draw.text((sx0 + sw // 2, iy + 24), r_src, font=sfont, fill=CYAN, anchor="mm")
             draw.text((row_x1 - 10, iy + 24), f"{r_rate:.2f} /min", font=get_font(16), fill=CYAN, anchor="rm")
             iy += row_h
 
-    draw_footer(draw, width, height, "数据来源: EndfieldData + 华法琳Wiki · 已优先选用当前版本最高效合成工艺 | 用法: /合成查询 <物品> [目标速率/min]")
+    draw_footer(draw, width, height, "数据来源: EndfieldData + 华法琳Wiki · 已优先选用当前版本最高效合成工艺 | 用法: /合成查询 <物品> [速率] [1-4阶]")
     return image_to_png_bytes(img)
 
 

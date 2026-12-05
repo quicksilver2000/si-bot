@@ -13,6 +13,32 @@ _ENV_LABELS: dict[int, str] = {
     3: "特殊气体环境",
 }
 
+GAS_PER_FURNACE_PER_MIN = 6.0
+GAS_SOURCE_ITEM = "息壤气"
+GAS_SOURCE_ITEM_ID = "item_gas_xiranite"
+GAS_RAW_ITEMS = frozenset({"息壤气", "惰性气体"})
+
+FORMATION_SPECS: dict[str, dict[str, Any]] = {
+    "阵列·明": {
+        "short": "明",
+        "max_level": 4,
+        "probs": {1: 0.20, 2: 0.40, 3: 0.60, 4: 1.00},
+        "layers_mult": 1,
+    },
+    "阵列·晦": {
+        "short": "晦",
+        "max_level": 4,
+        "probs": {1: 0.20, 2: 0.40, 3: 0.60, 4: 1.00},
+        "layers_mult": 1,
+    },
+    "阵列·衡": {
+        "short": "衡",
+        "max_level": 2,
+        "probs": {1: 0.40, 2: 0.80},
+        "layers_mult": 2,
+    },
+}
+
 
 def gas_env_label(gas_env: int | None) -> str:
     """Return human-readable Endfield atmospheric environment tag for a recipe."""
@@ -23,7 +49,9 @@ def gas_env_label(gas_env: int | None) -> str:
 
 
 def _raw_material_weight(item_name: str) -> float:
-    """Heuristic scarcity weight per 1/min of base input (ores > crops > renewable fluids)."""
+    """Heuristic scarcity weight per 1/min of base input (gas wells > ores > crops > fluids)."""
+    if item_name in GAS_RAW_ITEMS:
+        return 4.0
     if item_name in {"清水", "污水", "沉积酸"}:
         return 0.5
     if item_name.endswith("矿") or item_name.endswith("矿石"):
@@ -87,6 +115,7 @@ class ProductionPlanner:
         self.machines: dict[str, dict[str, Any]] = {}
         self.raw_items: set[str] = set()
         self.crop_raw_items: set[str] = set()
+        self.gas_raw_items: set[str] = set(GAS_RAW_ITEMS)
         self.recipes: dict[str, dict[str, Any]] = {}
         self.recipes_by_output: dict[str, list[dict[str, Any]]] = {}
         self._local_outputs: set[str] = set()
@@ -134,6 +163,25 @@ class ProductionPlanner:
                     self.machines[str(mname)] = fixed
                 else:
                     self.machines.setdefault(str(mname), dict(meta))
+
+        self.machines.setdefault(
+            "明晦炉",
+            {
+                "id": "magic_spawner_1",
+                "name": "明晦炉",
+                "power": 0,
+                "icon_id": "item_port_magic_spawner_1",
+            },
+        )
+        self.machines.setdefault(
+            "分影明晦炉",
+            {
+                "id": "magic_spawner_2",
+                "name": "分影明晦炉",
+                "power": 0,
+                "icon_id": "item_port_magic_spawner_2",
+            },
+        )
 
         grouped: dict[str, list[dict[str, Any]]] = {}
         seen_formation: set[tuple[str, str]] = set()
@@ -216,6 +264,7 @@ class ProductionPlanner:
             if (
                 in_name in self.raw_items
                 or in_name in self.crop_raw_items
+                or in_name in self.gas_raw_items
                 or in_name not in self.recipes_by_output
             ):
                 weighted_raw += need * _raw_material_weight(in_name)
@@ -328,7 +377,13 @@ class ProductionPlanner:
                 return rec
         return None
 
-    def solve(self, item_query: str, target_rate_per_min: float = 6.0) -> dict[str, Any]:
+    def solve(
+        self,
+        item_query: str,
+        target_rate_per_min: float = 6.0,
+        *,
+        formation_level: int | None = None,
+    ) -> dict[str, Any]:
         """Solve machines, power, raw inputs, tree view, and layered DAG for `target_rate_per_min`."""
         target = self.resolve_item(item_query)
         if not target:
@@ -339,7 +394,9 @@ class ProductionPlanner:
         machine_totals: dict[tuple[str, str], float] = {}
         machine_env_map: dict[tuple[str, str], int] = {}
         machine_formation_map: dict[tuple[str, str], str] = {}
+        formation_items: dict[str, str] = {}  # item_name -> formation ("阵列·明" / "阵列·晦" / "阵列·衡")
         raw_totals: dict[str, float] = {}
+        raw_sources: dict[str, str] = {}
         tree_lines: list[str] = []
         node_info: dict[str, dict[str, Any]] = {}
         edge_totals: dict[tuple[str, str], float] = {}
@@ -359,10 +416,16 @@ class ProductionPlanner:
                     "exact": 0.0,
                     "count": 0,
                     "power": 0,
+                    "gas_rate": 0.0,
                     "time_sec": 0.0,
                     "gas_env": 0,
                     "env_label": "",
                     "formation": "",
+                    "formation_level": 0,
+                    "formation_prob": 0.0,
+                    "formation_badge": "",
+                    "shared_machine": False,
+                    "source_tag": "",
                     "has_cycle": False,
                 }
                 node_info[name] = node
@@ -382,15 +445,26 @@ class ProductionPlanner:
 
             is_cycle = item in visited
             is_crop_raw = depth > 0 and item in self.crop_raw_items
+            is_gas_raw = depth > 0 and item in self.gas_raw_items
             recipe = None
-            if not (item in self.raw_items or is_crop_raw or item not in self.recipes or is_cycle):
+            if not (
+                item in self.raw_items
+                or is_crop_raw
+                or is_gas_raw
+                or item not in self.recipes
+                or is_cycle
+            ):
                 recipe = self._pick_recipe(item, visited, cost_memo)
                 if recipe is None:
                     is_cycle = True
 
             if recipe is None:
                 raw_totals[item] = raw_totals.get(item, 0.0) + rate
-                tag = " [循环截断]" if is_cycle else " [原料]"
+                if is_gas_raw:
+                    raw_sources[item] = "地图采集"
+                    tag = " [地图采集]"
+                else:
+                    tag = " [循环截断]" if is_cycle else " [原料]"
                 tree_lines.append(f"{prefix}{item}: {rate:.2f}/min{tag}")
                 node = _ensure_node(
                     item,
@@ -398,6 +472,8 @@ class ProductionPlanner:
                     item_id_hint,
                 )
                 node["rate"] += rate
+                if is_gas_raw:
+                    node["source_tag"] = "地图采集"
                 if is_cycle:
                     node["has_cycle"] = True
                 return
@@ -417,16 +493,23 @@ class ProductionPlanner:
             )
             out_id = str(recipe.get("output_id") or item_id_hint or "")
 
-            key = (item, machine_name)
-            machine_totals[key] = machine_totals.get(key, 0.0) + exact_machines
-            machine_env_map[key] = max(machine_env_map.get(key, 0), gas_env)
-            if formation:
-                machine_formation_map[key] = formation
+            if formation and formation in FORMATION_SPECS:
+                formation_items[item] = formation
+            else:
+                key = (item, machine_name)
+                machine_totals[key] = machine_totals.get(key, 0.0) + exact_machines
+                machine_env_map[key] = max(machine_env_map.get(key, 0), gas_env)
+
             tags = [t for t in (env_tag, formation) if t]
             env_suffix = f" [{' · '.join(tags)}]" if tags else ""
-            tree_lines.append(
-                f"{prefix}{item}: {rate:.2f}/min ({machine_name} x{exact_machines:.2f}){env_suffix}"
-            )
+            if formation and formation in FORMATION_SPECS:
+                tree_lines.append(
+                    f"{prefix}{item}: {rate:.2f}/min ({machine_name}){env_suffix}"
+                )
+            else:
+                tree_lines.append(
+                    f"{prefix}{item}: {rate:.2f}/min ({machine_name} x{exact_machines:.2f}){env_suffix}"
+                )
 
             node = _ensure_node(item, "target" if depth == 0 else "crafted", out_id)
             if depth == 0:
@@ -437,7 +520,8 @@ class ProductionPlanner:
             node["machine"] = machine_name
             if machine_id and not node["machine_id"]:
                 node["machine_id"] = machine_id
-            node["exact"] += exact_machines
+            if not formation:
+                node["exact"] += exact_machines
             node["time_sec"] = time_sec
             if gas_env > node["gas_env"]:
                 node["gas_env"] = gas_env
@@ -479,17 +563,195 @@ class ProductionPlanner:
                     "exact": exact,
                     "count": count,
                     "power": count * unit_power,
+                    "gas_rate": 0.0,
                     "gas_env": m_env,
                     "env_label": gas_env_label(m_env),
                     "formation": machine_formation_map.get((item, machine_name), ""),
+                    "shared": False,
                 }
             )
             if item in node_info:
                 node_info[item]["count"] = count
                 node_info[item]["power"] = count * unit_power
 
+        # Compute formation furnace counts, shared 分影明晦炉 pairing, and map-collected 息壤气
+        formation_notes: list[str] = []
+        if formation_items:
+            by_formation: dict[str, list[str]] = {}
+            for f_item, f_type in formation_items.items():
+                by_formation.setdefault(f_type, []).append(f_item)
+
+            eff_level: dict[str, int] = {}
+            eff_prob: dict[str, float] = {}
+            layers_req: dict[str, int] = {}
+            for f_type in by_formation:
+                spec = FORMATION_SPECS[f_type]
+                max_lvl = int(spec["max_level"])
+                lvl = max(1, min(max_lvl, int(formation_level or max_lvl)))
+                eff_level[f_type] = lvl
+                eff_prob[f_type] = float(spec["probs"][lvl])
+                layers_req[f_type] = lvl * int(spec["layers_mult"])
+
+            total_gas_rate = 0.0
+            node_gas_share: dict[str, float] = {}
+
+            def _badge_for(f_type: str) -> str:
+                spec = FORMATION_SPECS[f_type]
+                return f"{eff_level[f_type]}阶·{spec['short']} {int(round(eff_prob[f_type] * 100))}%"
+
+            if "阵列·明" in by_formation and "阵列·晦" in by_formation:
+                ming_layers = layers_req["阵列·明"]
+                hui_layers = layers_req["阵列·晦"]
+                dual_cnt = min(ming_layers, hui_layers)
+                dual_gas = dual_cnt * GAS_PER_FURNACE_PER_MIN
+                total_gas_rate += dual_gas
+                shared_items = by_formation["阵列·明"] + by_formation["阵列·晦"]
+                per_node_gas = dual_gas / len(shared_items)
+                for f_item in shared_items:
+                    f_type = formation_items[f_item]
+                    badge = _badge_for(f_type)
+                    node = node_info[f_item]
+                    node["machine"] = "分影明晦炉"
+                    node["machine_id"] = "magic_spawner_2"
+                    node["count"] = dual_cnt
+                    node["exact"] = float(dual_cnt)
+                    node["power"] = 0
+                    node["gas_rate"] = per_node_gas
+                    node["formation_level"] = eff_level[f_type]
+                    node["formation_prob"] = eff_prob[f_type]
+                    node["formation_badge"] = badge
+                    node["shared_machine"] = True
+                    node_gas_share[f_item] = node_gas_share.get(f_item, 0.0) + per_node_gas
+                pct = int(round(min(eff_prob["阵列·明"], eff_prob["阵列·晦"]) * 100))
+                machines_out.append(
+                    {
+                        "item": " / ".join(shared_items),
+                        "machine": "分影明晦炉",
+                        "exact": float(dual_cnt),
+                        "count": dual_cnt,
+                        "power": 0,
+                        "gas_rate": dual_gas,
+                        "gas_env": 0,
+                        "env_label": "",
+                        "formation": f"{eff_level['阵列·明']}阶·明/晦 {pct}%",
+                        "shared": True,
+                    }
+                )
+            else:
+                for f_type in ("阵列·明", "阵列·晦"):
+                    if f_type not in by_formation:
+                        continue
+                    cnt = layers_req[f_type]
+                    f_gas = cnt * GAS_PER_FURNACE_PER_MIN
+                    total_gas_rate += f_gas
+                    items_grp = by_formation[f_type]
+                    per_node_gas = f_gas / len(items_grp)
+                    badge = _badge_for(f_type)
+                    for f_item in items_grp:
+                        node = node_info[f_item]
+                        node["machine"] = "明晦炉"
+                        node["machine_id"] = "magic_spawner_1"
+                        node["count"] = cnt
+                        node["exact"] = float(cnt)
+                        node["power"] = 0
+                        node["gas_rate"] = per_node_gas
+                        node["formation_level"] = eff_level[f_type]
+                        node["formation_prob"] = eff_prob[f_type]
+                        node["formation_badge"] = badge
+                        node["shared_machine"] = len(items_grp) > 1
+                        node_gas_share[f_item] = node_gas_share.get(f_item, 0.0) + per_node_gas
+                    machines_out.append(
+                        {
+                            "item": " / ".join(items_grp),
+                            "machine": "明晦炉",
+                            "exact": float(cnt),
+                            "count": cnt,
+                            "power": 0,
+                            "gas_rate": f_gas,
+                            "gas_env": 0,
+                            "env_label": "",
+                            "formation": badge,
+                            "shared": len(items_grp) > 1,
+                        }
+                    )
+
+            if "阵列·衡" in by_formation:
+                cnt = layers_req["阵列·衡"]
+                f_gas = cnt * GAS_PER_FURNACE_PER_MIN
+                total_gas_rate += f_gas
+                items_grp = by_formation["阵列·衡"]
+                per_node_gas = f_gas / len(items_grp)
+                badge = _badge_for("阵列·衡")
+                for f_item in items_grp:
+                    node = node_info[f_item]
+                    node["machine"] = "明晦炉"
+                    node["machine_id"] = "magic_spawner_1"
+                    node["count"] = cnt
+                    node["exact"] = float(cnt)
+                    node["power"] = 0
+                    node["gas_rate"] = per_node_gas
+                    node["formation_level"] = eff_level["阵列·衡"]
+                    node["formation_prob"] = eff_prob["阵列·衡"]
+                    node["formation_badge"] = badge
+                    node["shared_machine"] = len(items_grp) > 1
+                    node_gas_share[f_item] = node_gas_share.get(f_item, 0.0) + per_node_gas
+                machines_out.append(
+                    {
+                        "item": " / ".join(items_grp),
+                        "machine": "明晦炉",
+                        "exact": float(cnt),
+                        "count": cnt,
+                        "power": 0,
+                        "gas_rate": f_gas,
+                        "gas_env": 0,
+                        "env_label": "",
+                        "formation": badge,
+                        "shared": len(items_grp) > 1,
+                    }
+                )
+
+            if total_gas_rate > 0:
+                raw_totals[GAS_SOURCE_ITEM] = raw_totals.get(GAS_SOURCE_ITEM, 0.0) + total_gas_rate
+                raw_sources[GAS_SOURCE_ITEM] = "地图采集"
+                gas_node = _ensure_node(GAS_SOURCE_ITEM, "raw", GAS_SOURCE_ITEM_ID)
+                gas_node["rate"] += total_gas_rate
+                gas_node["source_tag"] = "地图采集"
+                for f_item, g_share in node_gas_share.items():
+                    ek = (GAS_SOURCE_ITEM, f_item)
+                    edge_totals[ek] = edge_totals.get(ek, 0.0) + g_share
+                    deps = reverse_deps.setdefault(f_item, [])
+                    if GAS_SOURCE_ITEM not in deps:
+                        deps.append(GAS_SOURCE_ITEM)
+                tree_lines.append(
+                    f"  ├─ {GAS_SOURCE_ITEM}: {total_gas_rate:.2f}/min [明晦炉气驱 · 地图采集]"
+                )
+
+            # Build readable formation reference notes
+            if "阵列·明" in by_formation or "阵列·晦" in by_formation:
+                formation_notes.append(
+                    "阵列·明/晦等阶概率: 1阶20%(6/m) · 2阶40%(12/m) · 3阶60%(18/m) · 4阶100%(24/m)"
+                )
+            if "阵列·衡" in by_formation:
+                formation_notes.append(
+                    "阵列·衡(明+晦叠加): 1阶40%(2炉/12气) · 2阶80%(4炉/24气)"
+                )
+            if "阵列·明" in by_formation and "阵列·晦" in by_formation:
+                formation_notes.append("双面分影明晦炉共用明/晦各1阵(每台6/m) | 息壤气按地图采集计")
+            elif any(p < 1.0 for p in eff_prob.values()):
+                formation_notes.append("未满100%转化需分流回流 | 息壤气按地图采集计")
+            else:
+                formation_notes.append("息壤气消耗按地图气体收集泵采集计（不展开工业合成）")
+
         raw_out = [
-            {"item": name, "rate": rate}
+            {
+                "item": name,
+                "rate": rate,
+                **(
+                    {"source_tag": raw_sources[name]}
+                    if name in raw_sources
+                    else {}
+                ),
+            }
             for name, rate in sorted(raw_totals.items(), key=lambda kv: kv[0])
         ]
 
@@ -543,6 +805,7 @@ class ProductionPlanner:
             "raw_inputs": raw_out,
             "total_power": total_power,
             "uses_gas_env": uses_gas_env,
+            "formation_notes": formation_notes,
             "tree_lines": tree_lines,
             "graph": {
                 "nodes": list(node_info.values()),

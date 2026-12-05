@@ -100,6 +100,15 @@ def test_production_planner_prefers_synthesis_over_phase_transmuter(tmp_path: Pa
                     "machine_id": "magic_balancer_1",
                     "inputs": {"明状息壤": 5, "晦状息壤": 5},
                 },
+                {
+                    "formula_id": "formation_magic_heng_item_xiranite_enr_heng_1",
+                    "output": "衡息壤",
+                    "output_qty": 1,
+                    "time_sec": 2,
+                    "machine": "平衡炉",
+                    "machine_id": "magic_balancer_1",
+                    "inputs": {"息壤": 1},
+                },
             ],
         }
     )
@@ -115,12 +124,38 @@ def test_production_planner_prefers_synthesis_over_phase_transmuter(tmp_path: Pa
     ming_node = next(n for n in plan["graph"]["nodes"] if n["item"] == "明状息壤")
     hui_node = next(n for n in plan["graph"]["nodes"] if n["item"] == "晦状息壤")
     heavy_node = next(n for n in plan["graph"]["nodes"] if n["item"] == "重息壤")
-    assert ming_node["machine"] == "明晦炉"
+    assert ming_node["machine"] == "分影明晦炉"
     assert ming_node["formation"] == "阵列·明"
+    assert ming_node["formation_badge"] == "4阶·明 100%"
+    assert ming_node["count"] == 4
     assert ming_node["power"] == 0
-    assert hui_node["machine"] == "明晦炉"
-    assert hui_node["formation"] == "阵列·晦"
+    assert hui_node["machine"] == "分影明晦炉"
+    assert hui_node["formation_badge"] == "4阶·晦 100%"
     assert heavy_node["machine"] == "平衡炉"
+
+    raw_map = {r["item"]: r for r in plan["raw_inputs"]}
+    assert abs(raw_map["息壤气"]["rate"] - 24.0) < 1e-6
+    assert raw_map["息壤气"]["source_tag"] == "地图采集"
+    assert plan["formation_notes"]
+
+    # Check 2-tier (40%) formation level override: 2 shared 分影明晦炉 = 12/min 息壤气
+    plan_lv2 = planner.solve("重息壤", 12.0, formation_level=2)
+    ming_lv2 = next(n for n in plan_lv2["graph"]["nodes"] if n["item"] == "明状息壤")
+    assert ming_lv2["formation_badge"] == "2阶·明 40%"
+    assert ming_lv2["count"] == 2
+    assert abs(next(r["rate"] for r in plan_lv2["raw_inputs"] if r["item"] == "息壤气") - 12.0) < 1e-6
+
+    # Single formation (明状息壤 alone) uses 明晦炉 x4 (24/min 息壤气), 阵列·衡 uses 4 layers (80%)
+    single_ming = planner.solve("明状息壤", 15.0)
+    furnace_row = next(m for m in single_ming["machines"] if m["machine"] == "明晦炉")
+    assert furnace_row["count"] == 4
+    assert abs(furnace_row["gas_rate"] - 24.0) < 1e-6
+
+    heng_plan = planner.solve("衡息壤", 15.0)
+    heng_node = next(n for n in heng_plan["graph"]["nodes"] if n["item"] == "衡息壤")
+    assert heng_node["formation_badge"] == "2阶·衡 80%"
+    assert heng_node["count"] == 4
+    assert abs(next(r["rate"] for r in heng_plan["raw_inputs"] if r["item"] == "息壤气") - 24.0) < 1e-6
 
 
 def test_production_planner_selects_highest_efficiency_stable_env_and_crop_recipe(
