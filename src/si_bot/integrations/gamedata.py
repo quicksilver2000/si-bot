@@ -212,6 +212,12 @@ class EndfieldDataStore:
             compiled_list = recipes_block.get("recipes") or []
             if compiled_list and "gas_env" not in compiled_list[0]:
                 return True
+            if any(
+                str(r.get("formula_id") or "").startswith("formation_magic_")
+                and r.get("machine_id") == "magic_balancer_1"
+                for r in compiled_list
+            ):
+                return True
         return False
 
     # === Fuzzy Lookups ===
@@ -728,7 +734,8 @@ class EndfieldDataStore:
                     continue
                 bname = _resolve_i18n(b.get("name"), i18n, bid)
                 machine_names[bid] = bname
-                power = int(b.get("powerConsume", 20) or 20)
+                raw_power = b.get("powerConsume")
+                power = int(raw_power) if raw_power is not None else 20
                 icon_on_panel = str(b.get("iconOnPanel") or "")
                 icon_id = (
                     f"item_{icon_on_panel[5:]}"
@@ -745,6 +752,7 @@ class EndfieldDataStore:
                     }
 
         compiled_recipes: list[dict[str, Any]] = []
+        seen_formation_keys: set[tuple[str, str]] = set()
         if isinstance(craft_tbl, dict):
             for rec in craft_tbl.values():
                 if not isinstance(rec, dict):
@@ -771,22 +779,42 @@ class EndfieldDataStore:
                             input_ids_map[in_name] = iid
                 if not inputs_map:
                     continue
+                formula_id = str(rec.get("id") or "")
                 mid = str(rec.get("machineId", "component_mc_1"))
-                compiled_recipes.append(
-                    {
-                        "formula_id": str(rec.get("id") or ""),
-                        "output": out_name,
-                        "output_id": out_id,
-                        "output_qty": out_qty,
-                        "time_sec": max(1, int(rec.get("progressRound", 2) or 2)),
-                        "gas_env": int(rec.get("gasEnv", 0) or 0),
-                        "machine": machine_names.get(mid, mid),
-                        "machine_id": mid,
-                        "aliases": [out_id] if out_id != out_name else [],
-                        "inputs": inputs_map,
-                        "input_ids": input_ids_map,
-                    }
-                )
+                time_sec = max(1, int(rec.get("progressRound", 2) or 2))
+                formation = ""
+                if formula_id.startswith("formation_magic_"):
+                    if formula_id.startswith("formation_magic_ming_"):
+                        formation = "阵列·明"
+                    elif formula_id.startswith("formation_magic_hui_"):
+                        formation = "阵列·晦"
+                    elif formula_id.startswith("formation_magic_heng_"):
+                        formation = "阵列·衡"
+                    if formation:
+                        dedupe_key = (out_id, formation)
+                        if dedupe_key in seen_formation_keys:
+                            continue
+                        seen_formation_keys.add(dedupe_key)
+                    # Projected belt conversion runs via 明晦炉 (magic_spawner_1), not 平衡炉
+                    mid = "magic_spawner_1"
+                    time_sec = 2
+
+                entry: dict[str, Any] = {
+                    "formula_id": formula_id,
+                    "output": out_name,
+                    "output_id": out_id,
+                    "output_qty": out_qty,
+                    "time_sec": time_sec,
+                    "gas_env": int(rec.get("gasEnv", 0) or 0),
+                    "machine": machine_names.get(mid, mid if mid != "magic_spawner_1" else "明晦炉"),
+                    "machine_id": mid,
+                    "aliases": [out_id] if out_id != out_name else [],
+                    "inputs": inputs_map,
+                    "input_ids": input_ids_map,
+                }
+                if formation:
+                    entry["formation"] = formation
+                compiled_recipes.append(entry)
 
         battle_tags_out: dict[str, str] = {}
         if isinstance(battle_tag_tbl, dict):

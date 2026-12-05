@@ -37,6 +37,33 @@ def _is_dismantler(rec: dict[str, Any]) -> bool:
     return mid.startswith("dismantler") or mname == "拆解机"
 
 
+def _formation_from_formula_id(formula_id: str) -> str:
+    if formula_id.startswith("formation_magic_ming_"):
+        return "阵列·明"
+    if formula_id.startswith("formation_magic_hui_"):
+        return "阵列·晦"
+    if formula_id.startswith("formation_magic_heng_"):
+        return "阵列·衡"
+    return ""
+
+
+def _normalize_formation_recipe(rec: dict[str, Any]) -> dict[str, Any]:
+    """Remap Hypergryph's placeholder `magic_balancer_1` on `formation_magic_*` crafts to `明晦炉`."""
+    fid = str(rec.get("formula_id") or "")
+    if not fid.startswith("formation_magic_"):
+        return rec
+    formation = str(rec.get("formation") or _formation_from_formula_id(fid))
+    if rec.get("machine_id") == "magic_spawner_1" and rec.get("formation") == formation:
+        return rec
+    out = dict(rec)
+    out["machine_id"] = "magic_spawner_1"
+    out["machine"] = "明晦炉"
+    out["time_sec"] = 2
+    if formation:
+        out["formation"] = formation
+    return out
+
+
 def _recipe_sort_key(rec: dict[str, Any]) -> tuple[int, int, float, str]:
     """Static fallback preference before whole-chain efficiency scoring."""
     mid = str(rec.get("machine_id") or "")
@@ -101,13 +128,35 @@ class ProductionPlanner:
             return 0
         for mname, meta in (extra_data.get("machines") or {}).items():
             if isinstance(meta, dict):
-                self.machines.setdefault(str(mname), dict(meta))
+                if meta.get("id") in ("magic_spawner_1", "magic_spawner_2"):
+                    fixed = dict(meta)
+                    fixed["power"] = 0
+                    self.machines[str(mname)] = fixed
+                else:
+                    self.machines.setdefault(str(mname), dict(meta))
 
         grouped: dict[str, list[dict[str, Any]]] = {}
-        for r in extra_data.get("recipes") or []:
+        seen_formation: set[tuple[str, str]] = set()
+        for raw_r in extra_data.get("recipes") or []:
+            r = _normalize_formation_recipe(raw_r)
             out_name = str(r.get("output") or "").strip()
             if not out_name or out_name in self._local_outputs:
                 continue
+            formation = str(r.get("formation") or "")
+            if formation:
+                fkey = (out_name, formation)
+                if fkey in seen_formation:
+                    continue
+                seen_formation.add(fkey)
+                self.machines.setdefault(
+                    "明晦炉",
+                    {
+                        "id": "magic_spawner_1",
+                        "name": "明晦炉",
+                        "power": 0,
+                        "icon_id": "item_port_magic_spawner_1",
+                    },
+                )
             grouped.setdefault(out_name, []).append(r)
 
         added = 0
@@ -289,6 +338,7 @@ class ProductionPlanner:
 
         machine_totals: dict[tuple[str, str], float] = {}
         machine_env_map: dict[tuple[str, str], int] = {}
+        machine_formation_map: dict[tuple[str, str], str] = {}
         raw_totals: dict[str, float] = {}
         tree_lines: list[str] = []
         node_info: dict[str, dict[str, Any]] = {}
@@ -312,6 +362,7 @@ class ProductionPlanner:
                     "time_sec": 0.0,
                     "gas_env": 0,
                     "env_label": "",
+                    "formation": "",
                     "has_cycle": False,
                 }
                 node_info[name] = node
@@ -355,6 +406,7 @@ class ProductionPlanner:
             time_sec = float(recipe.get("time_sec", 2) or 2)
             gas_env = int(recipe.get("gas_env", 0) or 0)
             env_tag = gas_env_label(gas_env)
+            formation = str(recipe.get("formation") or "")
             rate_per_machine = (out_qty / time_sec) * 60.0
             exact_machines = rate / rate_per_machine
             machine_name = str(recipe.get("machine", "制造机"))
@@ -368,7 +420,10 @@ class ProductionPlanner:
             key = (item, machine_name)
             machine_totals[key] = machine_totals.get(key, 0.0) + exact_machines
             machine_env_map[key] = max(machine_env_map.get(key, 0), gas_env)
-            env_suffix = f" [{env_tag}]" if env_tag else ""
+            if formation:
+                machine_formation_map[key] = formation
+            tags = [t for t in (env_tag, formation) if t]
+            env_suffix = f" [{' · '.join(tags)}]" if tags else ""
             tree_lines.append(
                 f"{prefix}{item}: {rate:.2f}/min ({machine_name} x{exact_machines:.2f}){env_suffix}"
             )
@@ -387,6 +442,8 @@ class ProductionPlanner:
             if gas_env > node["gas_env"]:
                 node["gas_env"] = gas_env
                 node["env_label"] = env_tag
+            if formation and not node["formation"]:
+                node["formation"] = formation
 
             next_visited = visited | {item}
             inputs: dict[str, float] = recipe.get("inputs") or {}
@@ -424,6 +481,7 @@ class ProductionPlanner:
                     "power": count * unit_power,
                     "gas_env": m_env,
                     "env_label": gas_env_label(m_env),
+                    "formation": machine_formation_map.get((item, machine_name), ""),
                 }
             )
             if item in node_info:

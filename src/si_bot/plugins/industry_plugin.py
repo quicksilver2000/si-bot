@@ -155,11 +155,14 @@ def register_industry_plugin(router: BotRouter) -> None:
                 f"{k}x{v}" for k, v in (recipe.get("inputs") or {}).items()
             )
             env_tag = gas_env_label(recipe.get("gas_env"))
+            form_tag = str(recipe.get("formation") or "").strip()
             tags: list[str] = []
             if idx == 0:
                 tags.append("推荐最高效")
             if env_tag:
                 tags.append(env_tag)
+            if form_tag:
+                tags.append(form_tag)
             tag_str = f" [{' · '.join(tags)}]" if tags else ""
             lines.append(
                 f"[{recipe['output']}]{tag_str} 设备：{recipe['machine']} ({recipe['time_sec']}s/次)\n"

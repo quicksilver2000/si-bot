@@ -74,7 +74,7 @@ def test_production_planner_prefers_synthesis_over_phase_transmuter(tmp_path: Pa
                     "inputs": {"息壤": 1},
                 },
                 {
-                    "formula_id": "ming_1",
+                    "formula_id": "formation_magic_ming_item_xiranite_ming_1",
                     "output": "明状息壤",
                     "output_qty": 1,
                     "time_sec": 10,
@@ -83,7 +83,7 @@ def test_production_planner_prefers_synthesis_over_phase_transmuter(tmp_path: Pa
                     "inputs": {"息壤": 1},
                 },
                 {
-                    "formula_id": "hui_1",
+                    "formula_id": "formation_magic_hui_item_xiranite_hui_1",
                     "output": "晦状息壤",
                     "output_qty": 1,
                     "time_sec": 10,
@@ -92,7 +92,7 @@ def test_production_planner_prefers_synthesis_over_phase_transmuter(tmp_path: Pa
                     "inputs": {"息壤": 1},
                 },
                 {
-                    "formula_id": "heavy_1",
+                    "formula_id": "magic_balancer_1_xiranite_enr",
                     "output": "重息壤",
                     "output_qty": 2,
                     "time_sec": 10,
@@ -111,6 +111,16 @@ def test_production_planner_prefers_synthesis_over_phase_transmuter(tmp_path: Pa
     assert len(xiranite_nodes) == 1
     assert xiranite_nodes[0]["machine"] == "天有洪炉"
     assert abs(xiranite_nodes[0]["rate"] - 60.0) < 1e-6
+
+    ming_node = next(n for n in plan["graph"]["nodes"] if n["item"] == "明状息壤")
+    hui_node = next(n for n in plan["graph"]["nodes"] if n["item"] == "晦状息壤")
+    heavy_node = next(n for n in plan["graph"]["nodes"] if n["item"] == "重息壤")
+    assert ming_node["machine"] == "明晦炉"
+    assert ming_node["formation"] == "阵列·明"
+    assert ming_node["power"] == 0
+    assert hui_node["machine"] == "明晦炉"
+    assert hui_node["formation"] == "阵列·晦"
+    assert heavy_node["machine"] == "平衡炉"
 
 
 def test_production_planner_selects_highest_efficiency_stable_env_and_crop_recipe(

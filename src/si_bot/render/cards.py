@@ -1094,14 +1094,22 @@ def render_production_card(
         rate_font = get_font(13)
         draw.text((nx0 + 62, ny0 + 34), rate_str, font=rate_font, fill=accent)
         env_label = str(node.get("env_label") or "").strip()
-        if env_label:
+        formation = str(node.get("formation") or "").strip()
+        if env_label or formation:
             rw = int(draw.textlength(rate_str, font=rate_font))
             efont = get_font(10)
-            ew = int(draw.textlength(env_label, font=efont)) + 10
-            ex0 = nx0 + 62 + rw + 6
-            if ex0 + ew <= nx1 - 8:
-                draw.rectangle([(ex0, ny0 + 33), (ex0 + ew, ny0 + 49)], fill=(38, 28, 56), outline=PURPLE, width=1)
-                draw.text((ex0 + ew // 2, ny0 + 41), env_label, font=efont, fill=PURPLE, anchor="mm")
+            bx = nx0 + 62 + rw + 6
+            for tag_txt, tag_col, tag_bg in (
+                (env_label, PURPLE, (38, 28, 56)),
+                (formation, CYAN, (18, 34, 46)),
+            ):
+                if not tag_txt:
+                    continue
+                ew = int(draw.textlength(tag_txt, font=efont)) + 10
+                if bx + ew <= nx1 - 8:
+                    draw.rectangle([(bx, ny0 + 33), (bx + ew, ny0 + 49)], fill=tag_bg, outline=tag_col, width=1)
+                    draw.text((bx + ew // 2, ny0 + 41), tag_txt, font=efont, fill=tag_col, anchor="mm")
+                    bx += ew + 4
 
         # Horizontal divider
         div_y = ny0 + 61
@@ -1179,19 +1187,32 @@ def render_production_card(
             )
             draw.text((row_x0 + 52, my + 7), m_name, font=get_font(15), fill=TEXT)
             m_env_label = str(m.get("env_label") or "").strip()
-            if m_env_label:
+            m_form = str(m.get("formation") or "").strip()
+            if m_env_label or m_form:
                 mw = int(draw.textlength(m_name, font=get_font(15)))
                 efont = get_font(11)
-                ew = int(draw.textlength(m_env_label, font=efont)) + 12
                 ex0 = row_x0 + 52 + mw + 8
-                draw.rectangle([(ex0, my + 6), (ex0 + ew, my + 24)], fill=(38, 28, 56), outline=PURPLE, width=1)
-                draw.text((ex0 + ew // 2, my + 15), m_env_label, font=efont, fill=PURPLE, anchor="mm")
+                for tag_txt, tag_col, tag_bg in (
+                    (m_env_label, PURPLE, (38, 28, 56)),
+                    (m_form, CYAN, (18, 34, 46)),
+                ):
+                    if not tag_txt:
+                        continue
+                    ew = int(draw.textlength(tag_txt, font=efont)) + 12
+                    draw.rectangle([(ex0, my + 6), (ex0 + ew, my + 24)], fill=tag_bg, outline=tag_col, width=1)
+                    draw.text((ex0 + ew // 2, my + 15), tag_txt, font=efont, fill=tag_col, anchor="mm")
+                    ex0 += ew + 6
             m_sub = f"×{m_cnt} 台 (精确 {m_exact:.2f})"
             draw.text((row_x0 + 52, my + 28), m_sub, font=get_font(12), fill=YELLOW)
 
             # Right side: output item icon + name + power
-            pwr_txt = f"{m_pwr} kW"
-            draw.text((row_x1 - 10, my + 24), pwr_txt, font=get_font(14), fill=ORANGE, anchor="rm")
+            if m_pwr == 0 and m_form:
+                pwr_txt = "气驱 0 kW"
+                pwr_col = CYAN
+            else:
+                pwr_txt = f"{m_pwr} kW"
+                pwr_col = ORANGE
+            draw.text((row_x1 - 10, my + 24), pwr_txt, font=get_font(14), fill=pwr_col, anchor="rm")
             pwr_w = int(draw.textlength(pwr_txt, font=get_font(14)))
             item_chip_right = row_x1 - 22 - pwr_w
             out_disp = _truncate_px(draw, o_item, get_font(14), max(70, item_chip_right - (row_x0 + 215)))
