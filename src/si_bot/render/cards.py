@@ -1081,18 +1081,37 @@ def render_puzzle_card(puzzle_name: str, solution: dict[str, Any]) -> bytes:
     return image_to_png_bytes(img)
 
 
+def _format_wan(num: int) -> str:
+    if num >= 10000:
+        val = num / 10000.0
+        return f"{val:.1f}万".replace(".0万", "万")
+    return str(num)
+
+
+def _format_strength_pct(ps: Any) -> int:
+    val = float(ps)
+    return int(round(val / 100.0)) if val > 100.0 else int(round(val))
+
+
 def render_spaceship_card(
     nickname: str,
     spaceship: dict[str, Any],
     *,
     avatars: dict[str, bytes] | None = None,
 ) -> bytes:
-    """Render Dijiang spaceship rooms and stationed staff card cleanly without overflow."""
-    width = 920
+    """Render Dijiang spaceship rooms and ALL stationed staff cleanly without overflow."""
+    width = 940
     rooms: list[dict[str, Any]] = (spaceship.get("rooms") or [])[:12]
-    room_heights = [104 if (rm.get("staff") or []) else 60 for rm in rooms]
+    room_heights: list[int] = []
+    for rm in rooms:
+        staff = rm.get("staff") or []
+        if staff:
+            staff_rows = (len(staff) + 2) // 3
+            room_heights.append(48 + staff_rows * 56 + 6)
+        else:
+            room_heights.append(66)
     body_h = sum(h + 12 for h in room_heights) if rooms else 120
-    height = 104 + 84 + body_h + 54
+    height = 104 + 84 + body_h + 50
     img, draw = create_canvas(width, height)
     y = draw_header(draw, width, f"帝江号建设情报 // {nickname}")
 
@@ -1118,7 +1137,7 @@ def render_spaceship_card(
 
     avatar_map = avatars or {}
     chip_gap = 10
-    chip_w = (width - 84 - chip_gap * 4) // 5
+    chip_w = (width - 84 - chip_gap * 2) // 3
     for rm, room_h in zip(rooms, room_heights, strict=True):
         staff: list[dict[str, Any]] = [
             m if isinstance(m, dict) else {"name": str(m)} for m in (rm.get("staff") or [])
@@ -1148,9 +1167,11 @@ def render_spaceship_card(
         )
 
         if staff:
-            cy = y + 46
-            for idx, member in enumerate(staff[:5]):
-                cx0 = 42 + idx * (chip_w + chip_gap)
+            for idx, member in enumerate(staff):
+                col = idx % 3
+                row = idx // 3
+                cx0 = 42 + col * (chip_w + chip_gap)
+                cy = y + 46 + row * 56
                 draw_panel(draw, (cx0, cy, cx0 + chip_w, cy + 48), fill=PANEL_ALT, outline=BORDER)
 
                 ax0, ay0, ax1, ay1 = cx0 + 6, cy + 5, cx0 + 44, cy + 43
@@ -1182,22 +1203,22 @@ def render_spaceship_card(
                         anchor="mm",
                     )
 
-                tx = cx0 + 50
-                tmax = chip_w - 56
+                tx = cx0 + 52
+                tmax = chip_w - 60
                 draw.text(
                     (tx, cy + 6),
-                    wrap_text_px(draw, m_name, get_font(14), tmax)[0],
-                    font=get_font(14),
+                    wrap_text_px(draw, m_name, get_font(15), tmax)[0],
+                    font=get_font(15),
                     fill=TEXT,
                 )
                 sub_parts: list[str] = []
                 if member.get("physical_strength") is not None:
-                    sub_parts.append(f"体{member['physical_strength']}")
+                    sub_parts.append(f"心情{_format_strength_pct(member['physical_strength'])}%")
                 if member.get("favorability") is not None:
-                    sub_parts.append(f"好{member['favorability']}")
-                sub_txt = " ".join(sub_parts) or "值守中"
+                    sub_parts.append(f"好感{member['favorability']}")
+                sub_txt = "  ".join(sub_parts) or "值守中"
                 draw.text(
-                    (tx, cy + 26),
+                    (tx, cy + 27),
                     wrap_text_px(draw, sub_txt, get_font(12), tmax)[0],
                     font=get_font(12),
                     fill=CYAN if sub_parts else MUTED,
@@ -1206,7 +1227,7 @@ def render_spaceship_card(
             if not rm.get("staff_count"):
                 is_showcase = "展示" in rm_name
                 draw.text(
-                    (42, y + 36),
+                    (42, y + 38),
                     "展示区：陈列履历 / 武器 / 奖章，不驻守干员" if is_showcase else "当前无驻守干员",
                     font=get_font(13),
                     fill=MUTED,
@@ -1219,33 +1240,523 @@ def render_spaceship_card(
 
 
 def render_domain_card(nickname: str, domains: list[dict[str, Any]]) -> bytes:
-    """Render regional domain development card."""
-    width = 860
-    height = max(320, 210 + max(1, len(domains)) * 64)
-    img, draw = create_canvas(width, height)
-    y = draw_header(draw, width, f"地区建设情报 // {nickname}")
+    """Render regional domain development card (with settlements, funds, and sub-areas)."""
+    has_rich = any(dm.get("areas") or dm.get("settlements") for dm in domains)
+    if not has_rich:
+        width = 860
+        height = max(320, 210 + max(1, len(domains)) * 64)
+        img, draw = create_canvas(width, height)
+        y = draw_header(draw, width, f"地区建设情报 // {nickname}")
+        if not domains:
+            draw_panel(draw, (24, y, width - 24, y + 110), accent=CYAN)
+            draw.text(
+                (42, y + 40),
+                "暂无地区建设数据（请确认游戏账号已在森空岛同步地区进度）",
+                font=get_font(18),
+                fill=MUTED,
+            )
+            draw_footer(draw, width, height)
+            return image_to_png_bytes(img)
 
-    if not domains:
-        draw_panel(draw, (24, y, width - 24, y + 110), accent=CYAN)
-        draw.text((42, y + 40), "暂无地区建设数据（请确认游戏账号已在森空岛同步地区进度）", font=get_font(18), fill=MUTED)
+        for dm in domains[:8]:
+            draw_panel(draw, (24, y, width - 24, y + 54), accent=YELLOW)
+            draw.text((42, y + 15), f"{dm['name']}  (Lv.{dm['level']})", font=get_font(19), fill=YELLOW)
+            draw.text((340, y + 16), f"调度等级 Lv.{dm['depot_level']}", font=get_font(17), fill=CYAN)
+            draw.text(
+                (570, y + 16),
+                f"探索/节点: {dm['exploration']} / {dm['nodes_progress']}",
+                font=get_font(16),
+                fill=TEXT,
+            )
+            y += 64
         draw_footer(draw, width, height)
         return image_to_png_bytes(img)
 
+    width = 960
+    dm_heights: list[int] = []
     for dm in domains[:8]:
-        draw_panel(draw, (24, y, width - 24, y + 54), accent=YELLOW)
-        draw.text((42, y + 15), f"{dm['name']}  (Lv.{dm['level']})", font=get_font(19), fill=YELLOW)
-        draw.text((340, y + 16), f"调度等级 Lv.{dm['depot_level']}", font=get_font(17), fill=CYAN)
-        draw.text((570, y + 16), f"探索/节点: {dm['exploration']} / {dm['nodes_progress']}", font=get_font(16), fill=TEXT)
-        y += 64
+        areas = dm.get("areas") or []
+        area_rows = (len(areas) + 1) // 2
+        dm_heights.append(104 + (area_rows * 44 + 8 if area_rows else 0))
+
+    height = 104 + sum(h + 14 for h in dm_heights) + 46
+    img, draw = create_canvas(width, height)
+    y = draw_header(draw, width, f"地区建设情报 // {nickname}")
+
+    area_gap = 12
+    area_w = (width - 84 - area_gap) // 2
+    for dm, dm_h in zip(domains[:8], dm_heights, strict=True):
+        ratio = float(dm.get("exploration_ratio", 0.0) or 0.0)
+        accent = GREEN if ratio >= 0.999 else YELLOW
+        draw_panel(draw, (24, y, width - 24, y + dm_h), accent=accent)
+
+        draw.text(
+            (42, y + 12),
+            f"{dm['name']}   Lv.{dm['level']}",
+            font=get_font(20),
+            fill=YELLOW,
+        )
+        draw.text(
+            (width - 42, y + 15),
+            f"据点最高 Lv.{dm['depot_level']}   |   总探索 {dm['exploration']} ({dm['nodes_progress']})",
+            font=get_font(15),
+            fill=GREEN if ratio >= 0.999 else TEXT,
+            anchor="rt",
+        )
+
+        draw_progress_bar(
+            draw,
+            (42, y + 44, 520, y + 56),
+            ratio,
+            bar_color=GREEN if ratio >= 0.999 else YELLOW,
+        )
+        funds = dm.get("funds")
+        if isinstance(funds, dict) and funds.get("total"):
+            f_txt = f"调度券余量: {_format_wan(int(funds['count']))} / {_format_wan(int(funds['total']))}"
+            draw.text((width - 42, y + 41), f_txt, font=get_font(14), fill=MUTED, anchor="rt")
+
+        settlements = dm.get("settlements") or []
+        if settlements:
+            s_str = "据点：" + "   ·   ".join(f"{s['name']} Lv.{s['level']}" for s in settlements[:4])
+            draw.text(
+                (42, y + 68),
+                wrap_text_px(draw, s_str, get_font(14), width - 84)[0],
+                font=get_font(14),
+                fill=CYAN,
+            )
+
+        areas = dm.get("areas") or []
+        if areas:
+            ay_base = y + 98
+            for idx, ar in enumerate(areas):
+                col = idx % 2
+                row = idx // 2
+                ax0 = 42 + col * (area_w + area_gap)
+                ay0 = ay_base + row * 44
+                ar_ratio = float(ar.get("ratio", 0.0) or 0.0)
+                ar_col = GREEN if ar_ratio >= 0.999 else CYAN
+                draw_panel(draw, (ax0, ay0, ax0 + area_w, ay0 + 38), fill=PANEL_ALT, accent=ar_col)
+                draw.text(
+                    (ax0 + 14, ay0 + 9),
+                    f"{ar['name']} ({ar['pct']})",
+                    font=get_font(14),
+                    fill=TEXT if ar_ratio < 0.999 else GREEN,
+                )
+                stat_str = f"箱{ar['chests']}  谜{ar['puzzles']}  盒{ar['blackboxes']}"
+                draw.text(
+                    (ax0 + area_w - 10, ay0 + 10),
+                    stat_str,
+                    font=get_font(12),
+                    fill=MUTED,
+                    anchor="rt",
+                )
+
+        y += dm_h + 14
 
     draw_footer(draw, width, height)
     return image_to_png_bytes(img)
 
 
-def render_monument_card(nickname: str, monuments: list[dict[str, Any]]) -> bytes:
-    """Render Shadow Monument (影拓丰碑) records card."""
+_ELEM_BADGE_COLORS: dict[str, tuple[int, int, int]] = {
+    "自然": GREEN,
+    "电磁": YELLOW,
+    "寒冷": CYAN,
+    "灼热": ORANGE,
+    "物理": MUTED,
+}
+_LADDER_ROMAN = ("I", "II", "III", "IV", "V", "VI", "VII", "VIII", "IX", "X")
+
+
+def _draw_monument_char_box(
+    img: Image.Image,
+    draw: ImageDraw.ImageDraw,
+    box: tuple[int, int, int, int],
+    ch: dict[str, Any],
+    img_map: dict[str, bytes],
+) -> None:
+    x0, y0, x1, y1 = box
+    rarity = int(ch.get("rarity", 5) or 5)
+    r_col = RARITY_COLORS.get(rarity, CYAN)
+    draw.rectangle(box, fill=PANEL_ALT, outline=r_col, width=2)
+
+    av_url = str(ch.get("avatar_url") or "")
+    av_bytes = img_map.get(av_url)
+    if av_bytes:
+        try:
+            with Image.open(io.BytesIO(av_bytes)) as raw_im:
+                fitted = ImageOps.fit(
+                    raw_im.convert("RGBA"),
+                    (x1 - x0 - 4, y1 - y0 - 4),
+                    method=Image.Resampling.LANCZOS,
+                    centering=(0.5, 0.2),
+                )
+                img.paste(fitted, (x0 + 2, y0 + 2), fitted)
+        except Exception:
+            pass
+
+    elem = str(ch.get("element") or "")
+    e_col = _ELEM_BADGE_COLORS.get(elem, CYAN)
+    draw.rectangle((x0 + 3, y0 + 3, x0 + 16, y0 + 16), fill=(15, 18, 24), outline=e_col, width=1)
+    draw.ellipse((x0 + 6, y0 + 6, x0 + 13, y0 + 13), fill=e_col)
+
+    draw.rectangle((x0 + 2, y1 - 18, x1 - 2, y1 - 2), fill=(15, 18, 24))
+    draw.text((x0 + 5, y1 - 17), f"Lv{ch.get('level', 1)}", font=get_font(12), fill=TEXT)
+    pot = int(ch.get("potential", 0) or 0)
+    if pot > 0:
+        draw.text((x1 - 4, y1 - 16), f"潜{pot}", font=get_font(11), fill=YELLOW, anchor="rt")
+
+
+def _draw_record_row(
+    img: Image.Image,
+    draw: ImageDraw.ImageDraw,
+    y: int,
+    width: int,
+    *,
+    title: str,
+    status_lines: list[tuple[str, tuple[int, int, int]]],
+    accent: tuple[int, int, int],
+    chars: list[dict[str, Any]],
+    img_map: dict[str, bytes],
+) -> int:
+    row_h = 88
+    draw_panel(draw, (38, y, width - 38, y + row_h), fill=PANEL_ALT, accent=accent)
+
+    draw.text(
+        (56, y + 11),
+        wrap_text_px(draw, title, get_font(18), width - 420)[0],
+        font=get_font(18),
+        fill=TEXT,
+    )
+    sy = y + 38
+    for txt, col in status_lines[:2]:
+        draw.text(
+            (56, sy),
+            wrap_text_px(draw, txt, get_font(14), width - 420)[0],
+            font=get_font(14),
+            fill=col,
+        )
+        sy += 21
+
+    if chars:
+        box_sz = 68
+        gap = 10
+        start_x = width - 54 - len(chars[:4]) * box_sz - max(0, len(chars[:4]) - 1) * gap
+        cy0 = y + (row_h - box_sz) // 2
+        for idx, ch in enumerate(chars[:4]):
+            bx0 = start_x + idx * (box_sz + gap)
+            _draw_monument_char_box(img, draw, (bx0, cy0, bx0 + box_sz, cy0 + box_sz), ch, img_map)
+    else:
+        draw.text((width - 56, y + 34), "暂无出战阵容", font=get_font(14), fill=MUTED, anchor="rt")
+
+    return y + row_h + 10
+
+
+def _measure_monument_series_height(sr: dict[str, Any]) -> int:
+    h = 156 + 16  # hero banner
+    if sr.get("series_type") == "stage_ladder":
+        for ld in sr.get("ladders") or []:
+            h += 34 + 46  # header + 8-pill bar
+            recs = [st for st in (ld.get("stages") or []) if st.get("record")]
+            if recs:
+                h += len(recs) * 98 + 8
+            else:
+                h += 44
+    else:
+        pairs = sr.get("pairs") or []
+        h += max(1, len(pairs)) * 98 + 8
+    return h
+
+
+def _draw_monument_series_block(
+    img: Image.Image,
+    draw: ImageDraw.ImageDraw,
+    y: int,
+    width: int,
+    sr: dict[str, Any],
+    img_map: dict[str, bytes],
+) -> int:
+    # 1. Hero Banner (156px)
+    hero_h = 156
+    is_act = bool(sr.get("is_active"))
+    draw_panel(draw, (24, y, width - 24, y + hero_h), accent=RED if is_act else CYAN)
+
+    # Left Poster (206 x 132)
+    px0, py0, px1, py1 = 42, y + 12, 248, y + hero_h - 12
+    draw.rectangle((px0, py0, px1, py1), fill=PANEL_ALT, outline=BORDER, width=1)
+    pic_bytes = img_map.get(str(sr.get("pic_url") or ""))
+    if pic_bytes:
+        try:
+            with Image.open(io.BytesIO(pic_bytes)) as raw_pic:
+                fitted = ImageOps.fit(
+                    raw_pic.convert("RGBA"),
+                    (px1 - px0 - 2, py1 - py0 - 2),
+                    method=Image.Resampling.LANCZOS,
+                    centering=(0.5, 0.35),
+                )
+                img.paste(fitted, (px0 + 1, py0 + 1), fitted)
+        except Exception:
+            pic_bytes = None
+    if not pic_bytes:
+        draw.text(
+            ((px0 + px1) // 2, (py0 + py1) // 2),
+            str(sr.get("name") or "影拓丰碑"),
+            font=get_font(18),
+            fill=YELLOW,
+            anchor="mm",
+        )
+
+    # Center Info
+    mx = 268
+    draw_panel(draw, (mx, y + 14, mx + 96, y + 36), fill=PANEL_ALT, outline=YELLOW)
+    draw.text((mx + 48, y + 25), str(sr.get("name") or "")[:6], font=get_font(13), fill=YELLOW, anchor="mm")
+    st_lbl = "进行中" if is_act else "历史系列"
+    st_col = GREEN if is_act else MUTED
+    draw_panel(draw, (mx + 106, y + 14, mx + 184, y + 36), fill=PANEL_ALT, outline=st_col)
+    draw.text((mx + 145, y + 25), st_lbl, font=get_font(13), fill=st_col, anchor="mm")
+
+    act_title = str(sr.get("activity_name") or sr.get("name") or "影拓丰碑")
+    draw.text(
+        (mx, y + 44),
+        wrap_text_px(draw, act_title, get_font(23), width - mx - 230)[0],
+        font=get_font(23),
+        fill=TEXT,
+    )
+    if sr.get("date_range"):
+        draw.text((mx, y + 76), f"活动时间：{sr['date_range']}", font=get_font(14), fill=MUTED)
+
+    cleared_c = int(sr.get("cleared_count", 0) or 0)
+    total_c = max(1, int(sr.get("total_count", 0) or 0))
+    ratio = cleared_c / total_c
+    draw_progress_bar(
+        draw,
+        (mx, y + 104, width - 230, y + 118),
+        ratio,
+        bar_color=GREEN if ratio >= 0.999 else YELLOW,
+    )
+    if sr.get("series_type") == "stage_ladder":
+        prog_txt = f"全关卡进度：{cleared_c} / {total_c} 已通关"
+    else:
+        norm_c = int(sr.get("normal_cleared_count", 0) or 0)
+        prog_txt = f"普通 {norm_c}/{total_c}   |   苦难 {cleared_c}/{total_c}"
+    draw.text((mx, y + 125), prog_txt, font=get_font(14), fill=TEXT)
+
+    # Right 蚀刻章 Box
+    ax0, ay0, ax1, ay1 = width - 212, y + 12, width - 40, y + hero_h - 12
+    ach = sr.get("achieve") or {}
+    plated = bool(ach.get("plated"))
+    obtained = bool(ach.get("obtained"))
+    ach_col = YELLOW if plated else (GREEN if obtained else BORDER)
+    draw_panel(draw, (ax0, ay0, ax1, ay1), fill=PANEL_ALT, outline=ach_col)
+    draw.text((ax0 + 10, ay0 + 8), "蚀刻章", font=get_font(12), fill=MUTED)
+    ach_state = "已镀层" if plated else ("已获取" if obtained else "未获取")
+    draw.text((ax1 - 10, ay0 + 8), ach_state, font=get_font(12), fill=YELLOW if plated else (GREEN if obtained else MUTED), anchor="rt")
+
+    medal_bytes = img_map.get(str(ach.get("icon_url") or ""))
+    if medal_bytes:
+        try:
+            with Image.open(io.BytesIO(medal_bytes)) as raw_m:
+                m_im = ImageOps.fit(
+                    raw_m.convert("RGBA"),
+                    (66, 66),
+                    method=Image.Resampling.LANCZOS,
+                )
+                if not obtained and not plated:
+                    r_ch, g_ch, b_ch, a_ch = m_im.split()
+                    r_ch = r_ch.point(lambda v: int(v * 0.45))
+                    g_ch = g_ch.point(lambda v: int(v * 0.45))
+                    b_ch = b_ch.point(lambda v: int(v * 0.45))
+                    m_im = Image.merge("RGBA", (r_ch, g_ch, b_ch, a_ch))
+                img.paste(m_im, ((ax0 + ax1) // 2 - 33, ay0 + 28), m_im)
+        except Exception:
+            pass
+
+    medal_name = str(ach.get("name") or "系列蚀刻章")
+    draw.text(
+        ((ax0 + ax1) // 2, ay1 - 16),
+        wrap_text_px(draw, medal_name, get_font(12), ax1 - ax0 - 14)[0],
+        font=get_font(12),
+        fill=TEXT if obtained else MUTED,
+        anchor="mm",
+    )
+
+    y += hero_h + 16
+
+    # 2. Full Stage List (zero truncation)
+    if sr.get("series_type") == "stage_ladder":
+        for ld in sr.get("ladders") or []:
+            stages = ld.get("stages") or []
+            cleared_in_ld = sum(1 for st in stages if st.get("cleared"))
+            draw.text((38, y + 4), f"// {ld['name']}", font=get_font(18), fill=YELLOW)
+            any_unlocked = any(st.get("unlocked", True) for st in stages)
+            if not any_unlocked and ld.get("open_str"):
+                right_info = f"将于 {ld['open_str']} 解锁   ({cleared_in_ld}/{len(stages)})"
+                right_col = ORANGE
+            else:
+                right_info = f"已通关 {cleared_in_ld} / {len(stages)}（关键层：III / V / VIII）"
+                right_col = GREEN if cleared_in_ld == len(stages) and stages else CYAN
+            draw.text((width - 38, y + 6), right_info, font=get_font(14), fill=right_col, anchor="rt")
+            y += 34
+
+            # 8 Roman stage pills across width
+            n_pills = max(1, len(stages))
+            gap = 8
+            pill_w = (width - 76 - gap * (n_pills - 1)) // n_pills
+            for idx, st in enumerate(stages):
+                px_0 = 38 + idx * (pill_w + gap)
+                diff = int(st.get("difficulty", idx + 1) or idx + 1)
+                rom = _LADDER_ROMAN[diff - 1] if 1 <= diff <= len(_LADDER_ROMAN) else str(diff)
+                is_clr = bool(st.get("cleared"))
+                is_key = bool(st.get("is_key"))
+                if is_clr and is_key:
+                    p_fill, p_out, p_txt = (96, 34, 38), YELLOW, TEXT
+                    lbl = f"{rom} *"
+                elif is_clr:
+                    p_fill, p_out, p_txt = (24, 62, 48), GREEN, TEXT
+                    lbl = f"{rom} √"
+                else:
+                    p_fill, p_out, p_txt = PANEL, BORDER, MUTED
+                    lbl = rom
+                draw_panel(draw, (px_0, y, px_0 + pill_w, y + 36), fill=p_fill, outline=p_out)
+                draw.text((px_0 + pill_w // 2, y + 18), lbl, font=get_font(15), fill=p_txt, anchor="mm")
+            y += 46
+
+            rec_stages = [st for st in stages if st.get("record")]
+            if rec_stages:
+                for st in rec_stages:
+                    rec = st["record"]
+                    lv_str = f"推荐Lv.{st['rec_level']}" if st.get("rec_level") else ""
+                    dur = f"用时 {rec['pass_str']}" if rec.get("pass_str") else "已通关"
+                    line1 = (f"√  {dur}" + (f"   |   {lv_str}" if lv_str else ""), YELLOW)
+                    line2 = (f"记录时间：{rec['time_str']}" if rec.get("time_str") else "最佳通关阵容", MUTED)
+                    y = _draw_record_row(
+                        img,
+                        draw,
+                        y,
+                        width,
+                        title=str(st.get("name") or ""),
+                        status_lines=[line1, line2],
+                        accent=RED if st.get("is_key") else GREEN,
+                        chars=rec.get("chars") or [],
+                        img_map=img_map,
+                    )
+                y += 8
+            else:
+                draw_panel(draw, (38, y, width - 38, y + 36), fill=PANEL, outline=BORDER)
+                msg = (
+                    f"暂未到开启时间（预计 {ld['open_str']} 开放）"
+                    if not any_unlocked and ld.get("open_str")
+                    else "本组暂未挑战（通关关键层 III / V / VIII 后将记录阵容与用时）"
+                )
+                draw.text((54, y + 10), msg, font=get_font(13), fill=MUTED)
+                y += 44
+    else:
+        for pr in sr.get("pairs") or []:
+            n_ok = bool(pr.get("normal_cleared"))
+            h_ok = bool(pr.get("hard_cleared"))
+            n_rec = pr.get("normal_record") or {}
+            h_rec = pr.get("hard_record") or {}
+            n_txt = f"普通: √ {n_rec.get('pass_str', '')}".strip() if n_ok else "普通: 未通"
+            h_txt = f"苦难: √ {h_rec.get('pass_str', '')}".strip() if h_ok else "苦难: 未通"
+            best_rec = h_rec if (h_rec.get("chars") or h_ok) else n_rec
+            time_note = best_rec.get("time_str") or ""
+            lv_parts = []
+            if pr.get("normal_lv"):
+                lv_parts.append(f"普通Lv.{pr['normal_lv']}")
+            if pr.get("hard_lv"):
+                lv_parts.append(f"苦难Lv.{pr['hard_lv']}")
+            sub_info = "   |   ".join(x for x in (" / ".join(lv_parts), f"记录 {time_note}" if time_note else "") if x)
+            accent = GREEN if h_ok else (YELLOW if n_ok else MUTED)
+            y = _draw_record_row(
+                img,
+                draw,
+                y,
+                width,
+                title=str(pr.get("name") or ""),
+                status_lines=[
+                    (f"{n_txt}   |   {h_txt}", accent),
+                    (sub_info or "暂无最快通关记录", MUTED),
+                ],
+                accent=accent,
+                chars=best_rec.get("chars") or [],
+                img_map=img_map,
+            )
+        y += 8
+    return y
+
+
+def render_monument_card(
+    nickname: str,
+    monuments: list[dict[str, Any]],
+    *,
+    series: dict[str, Any] | None = None,
+    all_series: list[dict[str, Any]] | None = None,
+    show_all: bool = False,
+    images: dict[str, bytes] | None = None,
+) -> bytes:
+    """Render Shadow Monument (影拓丰碑) records card with full stage coverage and visuals."""
+    if series is not None and all_series is not None:
+        width = 980
+        img_map = images or {}
+        targets = all_series if show_all else [series]
+        series_h = sum(_measure_monument_series_height(sr) for sr in targets)
+        overview_rows = (len(all_series) + 2) // 3 if (not show_all and len(all_series) > 1) else 0
+        overview_h = (36 + overview_rows * 48 + 12) if overview_rows else 0
+        height = 104 + series_h + overview_h + 46
+
+        img, draw = create_canvas(width, height)
+        y = draw_header(draw, width, f"影拓丰碑 // {nickname}")
+
+        for sr in targets:
+            y = _draw_monument_series_block(img, draw, y, width, sr, img_map)
+
+        if overview_rows:
+            draw.text(
+                (28, y + 4),
+                "// 全系列进度总览（发送 /影拓丰碑 <系列名> 切换查看）",
+                font=get_font(15),
+                fill=CYAN,
+            )
+            y += 30
+            col_gap = 10
+            col_w = (width - 48 - col_gap * 2) // 3
+            for idx, sr in enumerate(all_series):
+                col = idx % 3
+                row = idx // 3
+                ox0 = 24 + col * (col_w + col_gap)
+                oy0 = y + row * 48
+                is_cur = sr.get("id") == series.get("id") and sr.get("name") == series.get("name")
+                ach = sr.get("achieve") or {}
+                tag = "[镀层]" if ach.get("plated") else ("[已获]" if ach.get("obtained") else "[未获]")
+                out_col = YELLOW if is_cur else BORDER
+                draw_panel(draw, (ox0, oy0, ox0 + col_w, oy0 + 40), fill=PANEL_ALT if is_cur else PANEL, outline=out_col)
+                draw.text(
+                    (ox0 + 12, oy0 + 11),
+                    f"{sr.get('name', '')} {tag}",
+                    font=get_font(14),
+                    fill=YELLOW if is_cur else TEXT,
+                )
+                c_cnt = int(sr.get("cleared_count", 0) or 0)
+                t_cnt = int(sr.get("total_count", 0) or 0)
+                p_txt = f"{c_cnt}/{t_cnt}" if sr.get("series_type") == "stage_ladder" else f"苦难{c_cnt}/{t_cnt}"
+                draw.text(
+                    (ox0 + col_w - 10, oy0 + 12),
+                    p_txt,
+                    font=get_font(13),
+                    fill=GREEN if (t_cnt and c_cnt == t_cnt) else MUTED,
+                    anchor="rt",
+                )
+
+        draw_footer(
+            draw,
+            width,
+            height,
+            "数据来源: 森空岛 | 发送 /影拓丰碑 <系列名> 如 /影拓丰碑 深林呓语，或 /影拓丰碑 全部",
+        )
+        return image_to_png_bytes(img)
+
+    # Legacy simple fallback
     width = 900
-    rows = monuments[:12]
+    rows = monuments
     is_rich = any(
         "normal_cleared" in mn or "hard_cleared" in mn or mn.get("event_name") for mn in rows
     )

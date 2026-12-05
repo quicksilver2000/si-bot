@@ -517,22 +517,120 @@ def register_skland_plugin(router: BotRouter, scheduler: DailyScheduler) -> None
     @router.command(
         "monument",
         aliases=("影拓丰碑", "丰碑", "monument"),
-        usage="/影拓丰碑",
-        summary="查询绑定账号的影拓丰碑通关记录",
+        usage="/影拓丰碑 [系列名|全部]",
+        summary="查询影拓丰碑全关卡记录、蚀刻章与通关阵容",
         category="森空岛终端",
     )
     async def cmd_monument(ctx: CommandContext) -> None:
-        res = await _fetch_section_with_fallback(
-            ctx,
-            lambda sk, c, s, a: sk.get_endfield_monuments(
-                c, s, role_id=a["role_id"], server_id=a["server_id"]
-            ),
-            "monuments",
-            "影拓丰碑",
+        acct = await ctx.db.get_skland_account(ctx.event.user_openid)
+        if not acct:
+            await ctx.reply_text("请先发送 /绑定 或 /森空岛管理 完成账号绑定。")
+            return
+        skland: SklandClient = ctx.services["skland"]
+        primary_exc: SklandError | None = None
+        res: dict[str, Any] | None = None
+        try:
+            res = await _with_cred_refresh(
+                ctx.db,
+                skland,
+                acct,
+                lambda c, s: skland.get_endfield_monuments(
+                    c, s, role_id=acct["role_id"], server_id=acct["server_id"]
+                ),
+            )
+            if not (res.get("series") or res.get("monuments")):
+                res = None
+        except SklandError as exc:
+            primary_exc = exc
+
+        if res is None:
+            try:
+                res = await _with_cred_refresh(
+                    ctx.db,
+                    skland,
+                    acct,
+                    lambda c, s: skland.get_endfield_card(
+                        c, s, role_id=acct["role_id"], server_id=acct["server_id"]
+                    ),
+                )
+            except SklandError as exc:
+                await ctx.reply_text(f"获取影拓丰碑数据失败：{primary_exc or exc}")
+                return
+
+        nickname = str(res.get("nickname") or acct["nickname"])
+        monuments = res.get("monuments") or []
+        series_list: list[dict[str, Any]] = (
+            res.get("series") or res.get("monument_series") or []
         )
-        if res is not None:
-            nickname, monuments = res
+        if not series_list:
             await ctx.reply_image(render_monument_card(nickname, monuments))
+            return
+
+        query = ctx.raw_args.strip().lower()
+        show_all = query in {"全部", "all", "所有", "全系列"}
+        selected: dict[str, Any]
+        if not query or show_all:
+            selected = next(
+                (s for s in series_list if s.get("is_active")), series_list[0]
+            )
+        else:
+            match = next(
+                (
+                    s
+                    for s in series_list
+                    if query in str(s.get("name", "")).lower()
+                    or query in str(s.get("activity_name", "")).lower()
+                    or any(
+                        query in str(ld.get("name", "")).lower()
+                        for ld in (s.get("ladders") or [])
+                    )
+                    or any(
+                        query in str(pr.get("name", "")).lower()
+                        for pr in (s.get("pairs") or [])
+                    )
+                ),
+                None,
+            )
+            if match is None:
+                avail = "、".join(str(s.get("name", "")) for s in series_list if s.get("name"))
+                await ctx.reply_text(
+                    f"未找到影拓丰碑系列「{ctx.raw_args.strip()}」。\n可选系列：{avail}"
+                )
+                return
+            selected = match
+
+        img_urls: set[str] = set()
+        target_series = series_list if show_all else [selected]
+        for sr in target_series:
+            if sr.get("pic_url"):
+                img_urls.add(str(sr["pic_url"]))
+            ach = sr.get("achieve") or {}
+            if ach.get("icon_url"):
+                img_urls.add(str(ach["icon_url"]))
+            for ld in sr.get("ladders") or []:
+                for st in ld.get("stages") or []:
+                    rec = st.get("record") or {}
+                    for ch in rec.get("chars") or []:
+                        if ch.get("avatar_url"):
+                            img_urls.add(str(ch["avatar_url"]))
+            for pr in sr.get("pairs") or []:
+                for rk in ("hard_record", "normal_record"):
+                    rec = pr.get(rk) or {}
+                    for ch in rec.get("chars") or []:
+                        if ch.get("avatar_url"):
+                            img_urls.add(str(ch["avatar_url"]))
+
+        images = await _fetch_avatars(skland, img_urls, ctx.settings.cache_dir)
+        await ctx.reply_image(
+            render_monument_card(
+                nickname,
+                monuments,
+                series=selected,
+                all_series=series_list,
+                show_all=show_all,
+                images=images,
+            )
+        )
 
     @router.command(
         "crisis",

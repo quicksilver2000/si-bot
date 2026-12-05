@@ -7,6 +7,7 @@ import hmac
 import json
 import re
 import time
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any
 from urllib.parse import urlencode
@@ -75,8 +76,205 @@ def _val_str(obj: Any) -> str:
     return str(obj or "")
 
 
+def _to_int(val: Any, default: int = 0) -> int:
+    if val is None or isinstance(val, bool):
+        return default
+    try:
+        return int(round(float(val)))
+    except (TypeError, ValueError):
+        return default
+
+
+def _to_float(val: Any, default: float = 0.0) -> float:
+    if val is None or isinstance(val, bool):
+        return default
+    try:
+        return float(val)
+    except (TypeError, ValueError):
+        return default
+
+
+def _format_duration(seconds: int | None) -> str:
+    if seconds is None or seconds < 0:
+        return ""
+    mins, secs = divmod(seconds, 60)
+    return f"{mins:02d}:{secs:02d}"
+
+
+_TZ_CN = timezone(timedelta(hours=8))
+
+
+def _format_ts(ts: int | None, fmt: str = "%Y-%m-%d %H:%M") -> str:
+    if ts is None or ts <= 0:
+        return ""
+    try:
+        return datetime.fromtimestamp(ts, tz=_TZ_CN).strftime(fmt)
+    except (OverflowError, OSError, ValueError):
+        return ""
+
+
+def _parse_best_record(rec: Any) -> dict[str, Any] | None:
+    if not isinstance(rec, dict) or not rec:
+        return None
+    pass_sec = _to_int(rec.get("passTs"), -1)
+    pass_ts = pass_sec if pass_sec >= 0 else None
+    ts_val = _to_int(rec.get("ts"), 0)
+    ts = ts_val if ts_val > 0 else None
+    score = _to_int(rec.get("indicatorCount") or rec.get("score"), 0)
+    parsed_chars: list[dict[str, Any]] = []
+    for c in rec.get("chars") or []:
+        if not isinstance(c, dict):
+            continue
+        rar_raw = c.get("rarity")
+        rarity = _to_int(rar_raw.get("value") if isinstance(rar_raw, dict) else rar_raw, 5)
+        prop_raw = c.get("property")
+        elem_key = str(prop_raw.get("key") or "") if isinstance(prop_raw, dict) else ""
+        parsed_chars.append(
+            {
+                "char_id": str(c.get("charId") or ""),
+                "name": str(c.get("name") or ""),
+                "level": _to_int(c.get("level"), 1),
+                "potential": _to_int(c.get("potentialLevel", c.get("potential")), 0),
+                "evolve_phase": _to_int(c.get("evolvePhase"), 0),
+                "rarity": rarity,
+                "element": _val_str(prop_raw),
+                "element_key": elem_key,
+                "avatar_url": str(c.get("avatarUrl") or ""),
+            }
+        )
+    return {
+        "pass_ts": pass_ts,
+        "pass_str": _format_duration(pass_ts),
+        "ts": ts,
+        "time_str": _format_ts(ts),
+        "score": score,
+        "chars": parsed_chars,
+    }
+
+
+def _parse_monument_series(detail: dict[str, Any]) -> list[dict[str, Any]]:
+    """Parse all Umbral Monument series (both `STAGE_LADDER` and `DEFAULT` formats)."""
+    indie_hard = detail.get("indieHard") if isinstance(detail.get("indieHard"), dict) else detail
+    groups = (indie_hard or {}).get("indieHardGroups") or []
+    if not isinstance(groups, list):
+        return []
+
+    out: list[dict[str, Any]] = []
+    for group in groups:
+        if not isinstance(group, dict):
+            continue
+        raw_dgs = [dg for dg in (group.get("dungeonGroups") or []) if isinstance(dg, dict)]
+        series_type_raw = str(group.get("seriesType") or "")
+        is_ladder = series_type_raw == "INDIE_HARD_SERIES_TYPE_STAGE_LADDER" or any(
+            bool(dg.get("dungeons")) for dg in raw_dgs
+        )
+
+        ach = group.get("achieve") if isinstance(group.get("achieve"), dict) else {}
+        ach_data = (
+            ach.get("achievementData") if isinstance(ach.get("achievementData"), dict) else {}
+        )
+        plated = bool(ach.get("isPlated") or ach.get("plated"))
+        obtained = _to_int(ach.get("level"), 0) > 0 or _to_int(ach.get("obtainTs"), 0) > 0
+        icon_url = str(
+            (ach_data.get("platedIcon") if plated and ach_data.get("platedIcon") else ach_data.get("initIcon"))
+            or ""
+        )
+
+        start_ts = _to_int(group.get("activityStartTs"), 0)
+        end_ts = _to_int(group.get("activityEndTs"), 0)
+        start_d = _format_ts(start_ts, "%Y-%m-%d")
+        end_d = _format_ts(end_ts, "%Y-%m-%d")
+        date_range = (
+            f"{start_d} ~ {end_d}"
+            if (start_d and end_d)
+            else (f"{start_d} 起" if start_d else "")
+        )
+
+        series_entry: dict[str, Any] = {
+            "id": str(group.get("id") or ""),
+            "name": str(group.get("name") or "影拓丰碑"),
+            "activity_name": str(group.get("activityName") or group.get("name") or "影拓丰碑"),
+            "series_type": "stage_ladder" if is_ladder else "default",
+            "is_active": bool(group.get("isInActivity")),
+            "pic_url": str(group.get("pic") or ""),
+            "date_range": date_range,
+            "achieve": {
+                "name": str(ach_data.get("name") or ""),
+                "icon_url": icon_url,
+                "obtained": obtained,
+                "plated": plated,
+            },
+            "ladders": [],
+            "pairs": [],
+            "cleared_count": 0,
+            "normal_cleared_count": 0,
+            "total_count": 0,
+        }
+
+        if is_ladder:
+            ladders: list[dict[str, Any]] = []
+            for dg in raw_dgs:
+                key_levels = {_to_int(x, 0) for x in (dg.get("keyDifficultyLevels") or [])}
+                open_at = _to_int(dg.get("openAtTs"), 0)
+                stages: list[dict[str, Any]] = []
+                for idx, dj in enumerate(dg.get("dungeons") or [], start=1):
+                    if not isinstance(dj, dict):
+                        continue
+                    diff = _to_int(dj.get("difficultyLevel"), idx)
+                    rec = _parse_best_record(dj.get("bestRecord"))
+                    stages.append(
+                        {
+                            "difficulty": diff,
+                            "name": str(dj.get("name") or f"关卡 {diff}"),
+                            "rec_level": _to_int(dj.get("recommendLevel"), 0),
+                            "cleared": bool(dj.get("isPass")),
+                            "unlocked": bool(dj.get("isUnlocked", True)),
+                            "is_key": diff in key_levels or rec is not None,
+                            "record": rec,
+                        }
+                    )
+                ladders.append(
+                    {
+                        "name": str(dg.get("name") or series_entry["name"]),
+                        "open_at_ts": open_at,
+                        "open_str": _format_ts(open_at),
+                        "key_levels": sorted(key_levels),
+                        "stages": stages,
+                    }
+                )
+            series_entry["ladders"] = ladders
+            series_entry["cleared_count"] = sum(
+                1 for ld in ladders for st in ld["stages"] if st["cleared"]
+            )
+            series_entry["total_count"] = sum(len(ld["stages"]) for ld in ladders)
+        else:
+            pairs: list[dict[str, Any]] = []
+            for dg in raw_dgs:
+                normal = dg.get("normalDungeon") or {}
+                hard = dg.get("hardDungeon") or {}
+                head = normal or hard
+                pairs.append(
+                    {
+                        "name": str(head.get("name") or dg.get("name") or series_entry["name"]),
+                        "normal_lv": _to_int(normal.get("recommendLevel"), 0),
+                        "hard_lv": _to_int(hard.get("recommendLevel"), 0),
+                        "normal_cleared": bool(normal.get("isPass")),
+                        "hard_cleared": bool(hard.get("isPass")),
+                        "normal_record": _parse_best_record(normal.get("bestRecord")),
+                        "hard_record": _parse_best_record(hard.get("bestRecord")),
+                    }
+                )
+            series_entry["pairs"] = pairs
+            series_entry["cleared_count"] = sum(1 for p in pairs if p["hard_cleared"])
+            series_entry["normal_cleared_count"] = sum(1 for p in pairs if p["normal_cleared"])
+            series_entry["total_count"] = len(pairs)
+
+        out.append(series_entry)
+    return out
+
+
 def _parse_monuments(detail: dict[str, Any]) -> list[dict[str, Any]]:
-    """Parse Umbral Monument (影拓丰碑) from `indieHard` or legacy `card/detail` payloads."""
+    """Parse Umbral Monument (影拓丰碑) flat rows from `indieHard` or legacy payloads."""
     indie_hard = detail.get("indieHard") if isinstance(detail.get("indieHard"), dict) else detail
     groups = (indie_hard or {}).get("indieHardGroups") or []
     monuments: list[dict[str, Any]] = []
@@ -91,6 +289,33 @@ def _parse_monuments(detail: dict[str, Any]) -> list[dict[str, Any]]:
             for pair in group.get("dungeonGroups") or []:
                 if not isinstance(pair, dict):
                     continue
+                dungeons = pair.get("dungeons") or []
+                if isinstance(dungeons, list) and dungeons and not pair.get("normalDungeon"):
+                    for idx, dj in enumerate(dungeons, start=1):
+                        if not isinstance(dj, dict):
+                            continue
+                        rec = _parse_best_record(dj.get("bestRecord"))
+                        cleared = bool(dj.get("isPass"))
+                        rec_lv = dj.get("recommendLevel")
+                        monuments.append(
+                            {
+                                "event_name": event_name,
+                                "name": str(dj.get("name") or pair.get("name") or event_name),
+                                "stage": f"Lv.{rec_lv}" if rec_lv else f"D{idx}",
+                                "normal_cleared": cleared,
+                                "hard_cleared": False,
+                                "cleared": cleared,
+                                "normal_ts": rec["pass_ts"] if rec else None,
+                                "hard_ts": None,
+                                "score": rec["score"] if rec else 0,
+                                "stars": 1 if cleared else 0,
+                                "plated": plated,
+                                "active": is_active,
+                                "team": [],
+                            }
+                        )
+                    continue
+
                 normal = pair.get("normalDungeon") or {}
                 hard = pair.get("hardDungeon") or {}
                 head = normal or hard
@@ -105,9 +330,9 @@ def _parse_monuments(detail: dict[str, Any]) -> list[dict[str, Any]]:
                     hard.get("bestRecord") if isinstance(hard.get("bestRecord"), dict) else {}
                 )
                 best_rec = h_rec or n_rec
-                n_ts = n_rec.get("passTs")
-                h_ts = h_rec.get("passTs")
-                score = int(best_rec.get("indicatorCount") or best_rec.get("score") or 0)
+                n_ts_val = _to_int(n_rec.get("passTs"), -1)
+                h_ts_val = _to_int(h_rec.get("passTs"), -1)
+                score = _to_int(best_rec.get("indicatorCount") or best_rec.get("score"), 0)
                 team = [
                     str(c.get("name") or "")
                     for c in (best_rec.get("chars") or [])
@@ -123,8 +348,8 @@ def _parse_monuments(detail: dict[str, Any]) -> list[dict[str, Any]]:
                         "normal_cleared": normal_cleared,
                         "hard_cleared": hard_cleared,
                         "cleared": normal_cleared or hard_cleared,
-                        "normal_ts": int(round(n_ts)) if isinstance(n_ts, (int, float)) else None,
-                        "hard_ts": int(round(h_ts)) if isinstance(h_ts, (int, float)) else None,
+                        "normal_ts": n_ts_val if n_ts_val >= 0 else None,
+                        "hard_ts": h_ts_val if h_ts_val >= 0 else None,
                         "score": score,
                         "stars": 2 if hard_cleared else (1 if normal_cleared else 0),
                         "plated": plated,
@@ -511,6 +736,7 @@ class SklandClient:
         return {
             "nickname": str((detail.get("base") or {}).get("name") or ""),
             "monuments": _parse_monuments(detail),
+            "series": _parse_monument_series(detail),
         }
 
     async def get_endfield_crisis(
@@ -784,31 +1010,144 @@ class SklandClient:
         domains: list[dict[str, Any]] = []
         if isinstance(domains_raw, list):
             for dm in domains_raw:
-                if isinstance(dm, dict):
-                    domains.append(
+                if not isinstance(dm, dict):
+                    continue
+                settlements = [
+                    {
+                        "name": str(s.get("name") or ""),
+                        "level": _to_int(s.get("level"), 1),
+                    }
+                    for s in (dm.get("settlements") or [])
+                    if isinstance(s, dict)
+                ]
+                areas: list[dict[str, Any]] = []
+                tot_got = 0
+                tot_max = 0
+                for lv_obj in dm.get("levels") or []:
+                    if not isinstance(lv_obj, dict):
+                        continue
+                    c_got = c_tot = p_got = p_tot = b_got = b_tot = a_got = a_tot = 0
+                    for key in (
+                        "trchestCount",
+                        "equipTrchestCount",
+                        "puzzleCount",
+                        "pieceCount",
+                        "blackboxCount",
+                        "trstarCount",
+                    ):
+                        cnt_obj = lv_obj.get(key)
+                        if isinstance(cnt_obj, dict):
+                            g = _to_int(cnt_obj.get("count"), 0)
+                            t = _to_int(cnt_obj.get("total"), 0)
+                            a_got += g
+                            a_tot += t
+                            if key in ("trchestCount", "equipTrchestCount"):
+                                c_got += g
+                                c_tot += t
+                            elif key == "puzzleCount":
+                                p_got += g
+                                p_tot += t
+                            elif key == "blackboxCount":
+                                b_got += g
+                                b_tot += t
+                    tot_got += a_got
+                    tot_max += a_tot
+                    a_ratio = (a_got / a_tot) if a_tot > 0 else 0.0
+                    a_pct = f"{a_ratio * 100:.0f}%" if a_got == a_tot or a_tot == 0 else f"{a_ratio * 100:.1f}%"
+                    areas.append(
                         {
-                            "name": str(dm.get("name") or dm.get("domainName") or "未知区域"),
-                            "level": int(dm.get("level", 1) or 1),
-                            "exploration": str(dm.get("exploration", dm.get("progress", "-"))),
-                            "depot_level": int(dm.get("depotLevel", dm.get("settlementLevel", 1)) or 1),
-                            "nodes_progress": str(
-                                dm.get("collectionProgress") or dm.get("nodes") or "-"
-                            ),
+                            "name": str(lv_obj.get("name") or lv_obj.get("levelId") or "区域"),
+                            "chests": f"{c_got}/{c_tot}" if c_tot else "-",
+                            "puzzles": f"{p_got}/{p_tot}" if p_tot else "-",
+                            "blackboxes": f"{b_got}/{b_tot}" if b_tot else "-",
+                            "got": a_got,
+                            "total": a_tot,
+                            "pct": a_pct,
+                            "ratio": a_ratio,
                         }
                     )
 
+                if tot_max > 0:
+                    d_ratio = tot_got / tot_max
+                    exploration_str = (
+                        "100%" if tot_got == tot_max else f"{d_ratio * 100:.1f}%"
+                    )
+                    nodes_str = f"{tot_got}/{tot_max}"
+                else:
+                    raw_exp = str(dm.get("exploration", dm.get("progress", "-")))
+                    exploration_str = raw_exp
+                    m_pct = re.search(r"([0-9.]+)\s*%", raw_exp)
+                    d_ratio = min(1.0, float(m_pct.group(1)) / 100.0) if m_pct else 0.0
+                    nodes_str = str(dm.get("collectionProgress") or dm.get("nodes") or "-")
+
+                depot_default = max((s["level"] for s in settlements), default=1)
+                money = dm.get("moneyMgr") if isinstance(dm.get("moneyMgr"), dict) else {}
+                domains.append(
+                    {
+                        "name": str(dm.get("name") or dm.get("domainName") or "未知区域"),
+                        "level": _to_int(dm.get("level"), 1),
+                        "exploration": exploration_str,
+                        "exploration_ratio": d_ratio,
+                        "depot_level": _to_int(
+                            dm.get("depotLevel") or dm.get("settlementLevel"), depot_default
+                        ),
+                        "nodes_progress": nodes_str,
+                        "settlements": settlements,
+                        "areas": areas,
+                        "funds": {
+                            "count": _to_int(money.get("count"), 0),
+                            "total": _to_int(money.get("total"), 0),
+                        }
+                        if money
+                        else None,
+                    }
+                )
+
         monuments = _parse_monuments(detail)
+        monument_series = _parse_monument_series(detail)
         crisis = _parse_crisis(detail)
 
+        lv_label = f"Lv.{base.get('level', '?')}"
+        if base.get("worldLevel"):
+            lv_label += f" · 世界{base['worldLevel']}"
         extra_items: list[tuple[str, str]] = [
-            ("开拓等级", f"Lv.{base.get('level', '?')}"),
+            ("开拓等级", lv_label),
             (
                 "每日任务",
                 f"{daily_mission.get('dailyActivation', 0)} / {daily_mission.get('maxDailyActivation', 100)}",
             ),
-            ("干员数量", f"{len(chars)} 名"),
-            ("帝江号/基建", spaceship["summary"]),
         ]
+        weekly_mission = detail.get("weeklyMission") or {}
+        if isinstance(weekly_mission, dict) and weekly_mission.get("total"):
+            w_val = weekly_mission.get("score", weekly_mission.get("count", 0))
+            extra_items.append(("周常任务", f"{w_val} / {weekly_mission['total']}"))
+        bp_sys = detail.get("bpSystem") or {}
+        if isinstance(bp_sys, dict) and (bp_sys.get("curLevel") is not None or bp_sys.get("maxLevel")):
+            extra_items.append(
+                ("通行证", f"Lv.{bp_sys.get('curLevel', 0)} / {bp_sys.get('maxLevel', 60)}")
+            )
+        credit_obj = detail.get("credit") or {}
+        if isinstance(credit_obj, dict) and (credit_obj.get("count") is not None or credit_obj.get("total")):
+            extra_items.append(
+                ("会客信用", f"{credit_obj.get('count', 0)} / {credit_obj.get('total', 300)}")
+            )
+        if base.get("charNum") is not None:
+            extra_items.append(
+                ("干员 / 武器", f"{base.get('charNum', len(chars))} 名 / {base.get('weaponNum', 0)} 把")
+            )
+        else:
+            extra_items.append(("干员数量", f"{len(chars)} 名"))
+        extra_items.append(("帝江号/基建", spaceship["summary"]))
+
+        war_echoes = detail.get("warEchoes") or {}
+        seasons = war_echoes.get("seasons") if isinstance(war_echoes, dict) else None
+        if isinstance(seasons, list) and seasons:
+            latest_s = seasons[-1]
+            weeks = latest_s.get("weeks") or []
+            latest_w = weeks[-1] if weeks else latest_s
+            w_name = str(latest_w.get("name") or latest_s.get("name") or "影迹轮换")
+            w_stars = _to_int(latest_w.get("stars", latest_s.get("stars")), 0)
+            extra_items.append(("影迹轮换", f"{w_name} ({w_stars}★)"))
 
         return {
             "nickname": str(base.get("name") or "管理员"),
@@ -822,5 +1161,6 @@ class SklandClient:
             "spaceship": spaceship,
             "domains": domains,
             "monuments": monuments,
+            "monument_series": monument_series,
             "crisis": crisis,
         }

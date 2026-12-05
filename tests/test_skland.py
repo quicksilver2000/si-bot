@@ -20,7 +20,12 @@ from si_bot.framework import BotRouter, DailyScheduler
 from si_bot.integrations.skland import SklandClient, generate_skland_signature
 from si_bot.plugins import skland_plugin
 from si_bot.qq import MessageEvent, QQRestClient
-from si_bot.render import render_crisis_card, render_monument_card
+from si_bot.render import (
+    render_crisis_card,
+    render_domain_card,
+    render_monument_card,
+    render_note_card,
+)
 
 
 def test_generate_skland_signature_vector() -> None:
@@ -799,5 +804,258 @@ async def test_skland_spaceship_parses_room_types_hub_level_and_staff_avatars(
                 assert png_bytes.startswith(b"\x89PNG")
                 with Image.open(io.BytesIO(png_bytes)) as rendered:
                     assert rendered.height > 650
+    finally:
+        await db.close()
+
+
+async def test_skland_stage_ladder_monument_domain_levels_and_extra_note(
+    tmp_path: Path,
+) -> None:
+    sample_buf = io.BytesIO()
+    Image.new("RGBA", (120, 120), (200, 60, 60, 255)).save(sample_buf, format="PNG")
+    sample_png = sample_buf.getvalue()
+
+    async def handle_indie_hard(request: web.Request) -> web.Response:
+        base_url = f"http://{request.host}"
+        dungeons = []
+        for idx in range(1, 9):
+            br = None
+            if idx in (3, 5, 8):
+                br = {
+                    "ts": "1796210634",
+                    "passTs": "251" if idx == 8 else "165",
+                    "chars": [
+                        {
+                            "charId": f"c_{i}",
+                            "level": 90,
+                            "potentialLevel": 1 if i == 0 else 0,
+                            "rarity": {"key": "rarity_6", "value": "6"},
+                            "property": {"key": "char_property_natural", "value": "自然"},
+                            "avatarUrl": f"{base_url}/img/ch_{i}.png",
+                        }
+                        for i in range(4)
+                    ],
+                }
+            dungeons.append(
+                {
+                    "id": f"st_{idx}",
+                    "name": f"凶行揭明·三位一体{idx}",
+                    "difficultyLevel": idx,
+                    "recommendLevel": 90 if idx >= 6 else 75,
+                    "isPass": True,
+                    "isUnlocked": True,
+                    "bestRecord": br,
+                }
+            )
+        return web.json_response(
+            {
+                "code": 0,
+                "data": {
+                    "indieHard": {
+                        "indieHardGroups": [
+                            {
+                                "id": "grp_tyrant",
+                                "name": "暴君武装",
+                                "activityName": "丰碑揭示·暴虐",
+                                "seriesType": "INDIE_HARD_SERIES_TYPE_STAGE_LADDER",
+                                "isInActivity": True,
+                                "pic": f"{base_url}/img/poster.png",
+                                "activityStartTs": "1796184000",
+                                "activityEndTs": "1797969600",
+                                "achieve": {
+                                    "level": 0,
+                                    "isPlated": False,
+                                    "obtainTs": "0",
+                                    "achievementData": {
+                                        "name": "残暴者的凶行",
+                                        "initIcon": f"{base_url}/img/medal.png",
+                                        "platedIcon": f"{base_url}/img/medal_p.png",
+                                    },
+                                },
+                                "dungeonGroups": [
+                                    {
+                                        "id": "dg_1",
+                                        "name": "凶行揭明·三位一体",
+                                        "openAtTs": "1796184000",
+                                        "keyDifficultyLevels": [3, 5, 8],
+                                        "dungeons": dungeons,
+                                    },
+                                    {
+                                        "id": "dg_2",
+                                        "name": "凶行揭明·聂菲斯",
+                                        "openAtTs": "1796760000",
+                                        "keyDifficultyLevels": [3, 5, 8],
+                                        "dungeons": [
+                                            {
+                                                "id": f"n_{i}",
+                                                "name": f"凶行揭明·聂菲斯{i}",
+                                                "difficultyLevel": i,
+                                                "isPass": False,
+                                                "isUnlocked": False,
+                                            }
+                                            for i in range(1, 9)
+                                        ],
+                                    },
+                                ],
+                            },
+                            {
+                                "id": "grp_forest",
+                                "name": "深林呓语",
+                                "activityName": "深林呓语",
+                                "seriesType": "INDIE_HARD_SERIES_TYPE_DEFAULT",
+                                "isInActivity": False,
+                                "pic": f"{base_url}/img/poster_f.png",
+                                "activityStartTs": "1792641600",
+                                "activityEndTs": "0",
+                                "achieve": {
+                                    "level": 2,
+                                    "isPlated": True,
+                                    "obtainTs": "1792670000",
+                                    "achievementData": {
+                                        "name": "深林呓语",
+                                        "platedIcon": f"{base_url}/img/medal_fp.png",
+                                    },
+                                },
+                                "dungeonGroups": [
+                                    {
+                                        "normalDungeon": {
+                                            "name": "虫傀呼应",
+                                            "recommendLevel": 60,
+                                            "isPass": True,
+                                            "bestRecord": {"passTs": "34", "ts": "1792675600", "chars": []},
+                                        },
+                                        "hardDungeon": {
+                                            "name": "虫傀呼应·苦难",
+                                            "recommendLevel": 90,
+                                            "isPass": True,
+                                            "bestRecord": {"passTs": "78", "ts": "1792676000", "chars": []},
+                                        },
+                                    }
+                                ],
+                            },
+                        ]
+                    }
+                },
+            }
+        )
+
+    async def handle_card(_request: web.Request) -> web.Response:
+        return web.json_response(
+            {
+                "code": 0,
+                "data": {
+                    "detail": {
+                        "base": {
+                            "name": "丰碑测试",
+                            "level": 60,
+                            "worldLevel": 7,
+                            "roleId": "EF_LAD",
+                            "charNum": 35,
+                            "weaponNum": 71,
+                        },
+                        "dungeon": {"curStamina": "166", "maxStamina": "360", "maxTs": "0"},
+                        "dailyMission": {"dailyActivation": 100, "maxDailyActivation": 100},
+                        "weeklyMission": {"score": 10, "total": 10},
+                        "bpSystem": {"curLevel": 50, "maxLevel": 60},
+                        "credit": {"count": 343, "total": 300},
+                        "warEchoes": {"seasons": [{"name": "游离赛季", "weeks": [{"name": "游离轮换Ⅱ", "stars": 9}]}]},
+                        "domain": [
+                            {
+                                "name": "四号谷地",
+                                "level": 12,
+                                "moneyMgr": {"count": "71590", "total": "30000000"},
+                                "settlements": [{"name": "难民暂居处", "level": 4}],
+                                "levels": [
+                                    {
+                                        "name": "枢纽区",
+                                        "trchestCount": {"count": 10, "total": 10},
+                                        "puzzleCount": {"count": 5, "total": 5},
+                                        "blackboxCount": {"count": 2, "total": 2},
+                                    }
+                                ],
+                            }
+                        ],
+                    }
+                },
+            }
+        )
+
+    async def handle_img(_request: web.Request) -> web.Response:
+        return web.Response(body=sample_png, content_type="image/png")
+
+    app = web.Application()
+    app.router.add_get("/api/v1/game/endfield/card/indie-hard", handle_indie_hard)
+    app.router.add_get("/api/v1/game/endfield/card/detail", handle_card)
+    app.router.add_get("/img/{name}", handle_img)
+
+    cache_dir = tmp_path / "cache"
+    db = Database(tmp_path / "lad.db")
+    await db.connect()
+    try:
+        await db.upsert_skland_account(
+            user_openid="U_LAD",
+            hg_token="HG",
+            cred="CRED_L",
+            sign_token="SIGN_L",
+            role_id="EF_LAD",
+            server_id="1",
+            nickname="丰碑测试",
+            auto_signin=True,
+        )
+        async with test_utils.TestServer(app) as server:
+            async with aiohttp.ClientSession() as session:
+                client = SklandClient(session)
+                client.ZONAI_BASE = str(server.make_url("")).rstrip("/")  # type: ignore[misc]
+
+                mon = await client.get_endfield_monuments(
+                    "CRED_L", "SIGN_L", role_id="EF_LAD", server_id="1"
+                )
+                s0, s1 = mon["series"][0], mon["series"][1]
+                assert s0["series_type"] == "stage_ladder"
+                assert s0["activity_name"] == "丰碑揭示·暴虐"
+                assert s0["cleared_count"] == 8 and s0["total_count"] == 16
+                assert s0["ladders"][0]["stages"][7]["record"]["pass_str"] == "04:11"
+                assert s1["series_type"] == "default"
+                assert s1["pairs"][0]["hard_record"]["pass_str"] == "01:18"
+
+                card = await client.get_endfield_card(
+                    "CRED_L", "SIGN_L", role_id="EF_LAD", server_id="1"
+                )
+                assert card["domains"][0]["exploration"] == "100%"
+                assert card["domains"][0]["nodes_progress"] == "17/17"
+                assert render_domain_card("丰碑测试", card["domains"]).startswith(b"\x89PNG")
+                assert any(k == "影迹轮换" and "9★" in v for k, v in card["extra_items"])
+                assert render_note_card(
+                    card["nickname"], card["role_id"], card["stamina"], card["max_stamina"], card["recover_text"], card["extra_items"]
+                ).startswith(b"\x89PNG")
+
+                api = AsyncMock(spec=QQRestClient)
+                api.send_image = AsyncMock(return_value={})
+                api.send_text = AsyncMock(return_value={})
+                router = BotRouter(
+                    api=api,
+                    db=db,
+                    settings=Settings(DB_PATH=tmp_path / "lad.db", CACHE_DIR=cache_dir),
+                    services={"skland": client},
+                )
+                scheduler = DailyScheduler("Asia/Shanghai")
+                skland_plugin.register_skland_plugin(router, scheduler)
+
+                for i, cmd in enumerate(("/影拓丰碑", "/影拓丰碑 深林呓语", "/影拓丰碑 全部"), start=1):
+                    ev = MessageEvent.from_dispatch(
+                        "GROUP_AT_MESSAGE_CREATE",
+                        {
+                            "id": f"m_lad_{i}",
+                            "content": cmd,
+                            "group_openid": "G_LAD",
+                            "author": {"member_openid": "U_LAD"},
+                        },
+                    )
+                    assert ev is not None
+                    await router.handle_event(ev)
+
+                assert api.send_image.await_count == 3
+                for call in api.send_image.await_args_list:
+                    assert bytes(call.args[2]).startswith(b"\x89PNG")
     finally:
         await db.close()
