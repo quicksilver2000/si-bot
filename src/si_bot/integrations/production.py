@@ -1,4 +1,4 @@
-"""Endfield AIC production chain planner & recipe solver."""
+"""Endfield AIC production chain planner & whole-chain efficiency solver."""
 
 from __future__ import annotations
 
@@ -8,34 +8,58 @@ from pathlib import Path
 from typing import Any
 
 _PHASE_CONVERSION_MACHINES = frozenset({"液气转化机", "固气转化机", "拆解机"})
+_ENV_LABELS: dict[int, str] = {
+    1: "稳定环境",
+    3: "特殊气体环境",
+}
 
 
-def _recipe_sort_key(rec: dict[str, Any]) -> tuple[int, float, str]:
-    """Prefer primary synthesis recipes over reversible phase-conversion or dismantling."""
+def gas_env_label(gas_env: int | None) -> str:
+    """Return human-readable Endfield atmospheric environment tag for a recipe."""
+    val = int(gas_env or 0)
+    if val <= 0:
+        return ""
+    return _ENV_LABELS.get(val, "气体环境")
+
+
+def _raw_material_weight(item_name: str) -> float:
+    """Heuristic scarcity weight per 1/min of base input (ores > crops > renewable fluids)."""
+    if item_name in {"清水", "污水", "沉积酸"}:
+        return 0.5
+    if item_name.endswith("矿") or item_name.endswith("矿石"):
+        return 3.0
+    return 1.0
+
+
+def _is_dismantler(rec: dict[str, Any]) -> bool:
     mid = str(rec.get("machine_id") or "")
     mname = str(rec.get("machine") or "")
+    return mid.startswith("dismantler") or mname == "拆解机"
+
+
+def _recipe_sort_key(rec: dict[str, Any]) -> tuple[int, int, float, str]:
+    """Static fallback preference before whole-chain efficiency scoring."""
+    mid = str(rec.get("machine_id") or "")
+    mname = str(rec.get("machine") or "")
+    is_dismantler = 1 if _is_dismantler(rec) else 0
     is_transmuter = (
         1
-        if (
-            mid.startswith("transmuter")
-            or mid.startswith("dismantler")
-            or mname in _PHASE_CONVERSION_MACHINES
-        )
+        if (mid.startswith("transmuter") or mname in _PHASE_CONVERSION_MACHINES)
         else 0
     )
     out_qty = max(1.0, float(rec.get("output_qty", 1) or 1))
     time_sec = max(1.0, float(rec.get("time_sec", 2) or 2))
-    rate_per_sec = out_qty / time_sec
-    return (is_transmuter, -rate_per_sec, str(rec.get("formula_id") or mname))
+    return (is_dismantler, is_transmuter, -(out_qty / time_sec), str(rec.get("formula_id") or mname))
 
 
 class ProductionPlanner:
-    """Recursive AIC production line solver inspired by endfield-calc and aepc."""
+    """Recursive AIC production line solver with whole-chain efficiency optimization."""
 
     def __init__(self, recipes_path: Path | str) -> None:
         self.recipes_path = Path(recipes_path)
         self.machines: dict[str, dict[str, Any]] = {}
         self.raw_items: set[str] = set()
+        self.crop_raw_items: set[str] = set()
         self.recipes: dict[str, dict[str, Any]] = {}
         self.recipes_by_output: dict[str, list[dict[str, Any]]] = {}
         self._local_outputs: set[str] = set()
@@ -56,6 +80,7 @@ class ProductionPlanner:
         data = json.loads(path.read_text(encoding="utf-8"))
         self.machines = data.get("machines") or {}
         self.raw_items = set(data.get("raw_items") or [])
+        self.crop_raw_items = set()
         self.recipes = {}
         self.recipes_by_output = {}
         self._local_outputs = set()
@@ -71,7 +96,7 @@ class ProductionPlanner:
                 self.aliases[str(alias).lower()] = out_name
 
     def merge_recipes(self, extra_data: dict[str, Any] | None) -> int:
-        """Merge additional recipes (e.g., synced from EndfieldData) without overwriting local ones."""
+        """Merge synced recipes and rank each output's crafts by whole-chain efficiency."""
         if not extra_data:
             return 0
         for mname, meta in (extra_data.get("machines") or {}).items():
@@ -87,7 +112,9 @@ class ProductionPlanner:
 
         added = 0
         for out_name, candidates in grouped.items():
-            sorted_cands = sorted(candidates, key=_recipe_sort_key)
+            non_dismantler = [c for c in candidates if not _is_dismantler(c)]
+            filtered = non_dismantler or candidates
+            sorted_cands = sorted(filtered, key=_recipe_sort_key)
             if out_name not in self.recipes:
                 added += 1
             self.recipes_by_output[out_name] = sorted_cands
@@ -96,7 +123,113 @@ class ProductionPlanner:
             for rec in sorted_cands:
                 for alias in rec.get("aliases") or []:
                     self.aliases.setdefault(str(alias).lower(), out_name)
+            # Renewable planter crops (锦草, 芽针, 荞花, etc.) act as base inputs downstream
+            if all(
+                str(c.get("machine_id") or "") == "planter_1"
+                or str(c.get("machine") or "") == "种植机"
+                for c in filtered
+            ):
+                self.crop_raw_items.add(out_name)
+
+        # Re-rank all merged candidate lists using full-chain cost evaluation
+        memo: dict[str, tuple[tuple[float, float, float, int, int, str], dict[str, Any]]] = {}
+        for out_name in grouped:
+            ranked = self._rank_candidates(out_name, set(), memo)
+            if ranked:
+                self.recipes_by_output[out_name] = [rec for _, rec in ranked]
+                self.recipes[out_name] = ranked[0][1]
+
         return added
+
+    def _evaluate_recipe_cost(
+        self,
+        rec: dict[str, Any],
+        visited: set[str],
+        memo: dict[str, tuple[tuple[float, float, float, int, int, str], dict[str, Any]]],
+    ) -> tuple[float, float, float, int, int, str] | None:
+        out_qty = max(1.0, float(rec.get("output_qty", 1) or 1))
+        time_sec = max(1.0, float(rec.get("time_sec", 2) or 2))
+        m_rate = (out_qty / time_sec) * 60.0
+        m_exact = 1.0 / m_rate
+        m_name = str(rec.get("machine") or "制造机")
+        unit_pwr = float((self.machines.get(m_name) or {}).get("power", 20))
+
+        weighted_raw = 0.0
+        tot_machines = m_exact
+        tot_power = m_exact * unit_pwr
+        max_depth = 1
+
+        inputs: dict[str, float] = rec.get("inputs") or {}
+        for in_name, in_qty in inputs.items():
+            if in_name in visited:
+                return None
+            need = float(in_qty) / out_qty
+            if (
+                in_name in self.raw_items
+                or in_name in self.crop_raw_items
+                or in_name not in self.recipes_by_output
+            ):
+                weighted_raw += need * _raw_material_weight(in_name)
+                continue
+            best = self._best_recipe_with_cost(in_name, visited, memo)
+            if best is None:
+                return None
+            sub_cost, _ = best
+            weighted_raw += need * sub_cost[0]
+            tot_machines += need * sub_cost[1]
+            tot_power += need * sub_cost[2]
+            max_depth = max(max_depth, 1 + sub_cost[3])
+
+        gas_env = int(rec.get("gas_env", 0) or 0)
+        return (
+            round(weighted_raw, 4),
+            round(tot_machines, 4),
+            round(tot_power, 2),
+            max_depth,
+            0 if gas_env > 0 else 1,
+            str(rec.get("formula_id") or m_name),
+        )
+
+    def _rank_candidates(
+        self,
+        item: str,
+        visited: set[str],
+        memo: dict[str, tuple[tuple[float, float, float, int, int, str], dict[str, Any]]],
+    ) -> list[tuple[tuple[float, float, float, int, int, str], dict[str, Any]]]:
+        candidates = self.recipes_by_output.get(item)
+        if not candidates and item in self.recipes:
+            candidates = [self.recipes[item]]
+        if not candidates:
+            return []
+
+        next_visited = visited | {item}
+        scored: list[tuple[tuple[float, float, float, int, int, str], dict[str, Any]]] = []
+        had_cycle = False
+        for rec in candidates:
+            cost = self._evaluate_recipe_cost(rec, next_visited, memo)
+            if cost is None:
+                had_cycle = True
+                continue
+            scored.append((cost, rec))
+
+        scored.sort(key=lambda pair: pair[0])
+        if scored and not had_cycle and not visited:
+            memo[item] = scored[0]
+        return scored
+
+    def _best_recipe_with_cost(
+        self,
+        item: str,
+        visited: set[str],
+        memo: dict[str, tuple[tuple[float, float, float, int, int, str], dict[str, Any]]],
+    ) -> tuple[tuple[float, float, float, int, int, str], dict[str, Any]] | None:
+        if item in memo:
+            cached = memo[item]
+            inputs = cached[1].get("inputs") or {}
+            if not any(in_name in visited for in_name in inputs):
+                return cached
+        ranked = self._rank_candidates(item, visited, memo)
+        return ranked[0] if ranked else None
 
     def resolve_item(self, query: str) -> str | None:
         """Resolve exact name, alias, or substring match."""
@@ -116,15 +249,29 @@ class ProductionPlanner:
             return None
         return self.recipes.get(canonical)
 
+    def get_all_recipes(self, item_name: str) -> list[dict[str, Any]]:
+        """Return all recipes for `item_name`, ordered from highest to lowest efficiency."""
+        canonical = self.resolve_item(item_name)
+        if not canonical:
+            return []
+        return list(self.recipes_by_output.get(canonical) or [])
+
     def list_items(self) -> list[str]:
         return sorted(self.recipes.keys())
 
-    def _pick_recipe(self, item: str, visited: set[str]) -> dict[str, Any] | None:
-        candidates = self.recipes_by_output.get(item)
-        if not candidates and item in self.recipes:
-            candidates = [self.recipes[item]]
-        if not candidates:
-            return None
+    def _pick_recipe(
+        self,
+        item: str,
+        visited: set[str],
+        memo: dict[str, tuple[tuple[float, float, float, int, int, str], dict[str, Any]]],
+    ) -> dict[str, Any] | None:
+        best = self._best_recipe_with_cost(item, visited, memo)
+        if best is not None:
+            return best[1]
+        # Fall back to any candidate that does not immediately create an edge into `visited`
+        candidates = self.recipes_by_output.get(item) or (
+            [self.recipes[item]] if item in self.recipes else []
+        )
         blocked = visited | {item}
         for rec in candidates:
             inputs = rec.get("inputs") or {}
@@ -141,11 +288,13 @@ class ProductionPlanner:
             raise ValueError("目标速率必须大于 0")
 
         machine_totals: dict[tuple[str, str], float] = {}
+        machine_env_map: dict[tuple[str, str], int] = {}
         raw_totals: dict[str, float] = {}
         tree_lines: list[str] = []
         node_info: dict[str, dict[str, Any]] = {}
         edge_totals: dict[tuple[str, str], float] = {}
         reverse_deps: dict[str, list[str]] = {}
+        cost_memo: dict[str, tuple[tuple[float, float, float, int, int, str], dict[str, Any]]] = {}
 
         def _ensure_node(name: str, default_kind: str, item_id: str = "") -> dict[str, Any]:
             node = node_info.get(name)
@@ -161,6 +310,8 @@ class ProductionPlanner:
                     "count": 0,
                     "power": 0,
                     "time_sec": 0.0,
+                    "gas_env": 0,
+                    "env_label": "",
                     "has_cycle": False,
                 }
                 node_info[name] = node
@@ -179,9 +330,10 @@ class ProductionPlanner:
             prefix = f"{indent}├─ " if depth > 0 else ""
 
             is_cycle = item in visited
+            is_crop_raw = depth > 0 and item in self.crop_raw_items
             recipe = None
-            if not (item in self.raw_items or item not in self.recipes or is_cycle):
-                recipe = self._pick_recipe(item, visited)
+            if not (item in self.raw_items or is_crop_raw or item not in self.recipes or is_cycle):
+                recipe = self._pick_recipe(item, visited, cost_memo)
                 if recipe is None:
                     is_cycle = True
 
@@ -201,6 +353,8 @@ class ProductionPlanner:
 
             out_qty = float(recipe.get("output_qty", 1) or 1)
             time_sec = float(recipe.get("time_sec", 2) or 2)
+            gas_env = int(recipe.get("gas_env", 0) or 0)
+            env_tag = gas_env_label(gas_env)
             rate_per_machine = (out_qty / time_sec) * 60.0
             exact_machines = rate / rate_per_machine
             machine_name = str(recipe.get("machine", "制造机"))
@@ -213,8 +367,10 @@ class ProductionPlanner:
 
             key = (item, machine_name)
             machine_totals[key] = machine_totals.get(key, 0.0) + exact_machines
+            machine_env_map[key] = max(machine_env_map.get(key, 0), gas_env)
+            env_suffix = f" [{env_tag}]" if env_tag else ""
             tree_lines.append(
-                f"{prefix}{item}: {rate:.2f}/min ({machine_name} x{exact_machines:.2f})"
+                f"{prefix}{item}: {rate:.2f}/min ({machine_name} x{exact_machines:.2f}){env_suffix}"
             )
 
             node = _ensure_node(item, "target" if depth == 0 else "crafted", out_id)
@@ -228,6 +384,9 @@ class ProductionPlanner:
                 node["machine_id"] = machine_id
             node["exact"] += exact_machines
             node["time_sec"] = time_sec
+            if gas_env > node["gas_env"]:
+                node["gas_env"] = gas_env
+                node["env_label"] = env_tag
 
             next_visited = visited | {item}
             inputs: dict[str, float] = recipe.get("inputs") or {}
@@ -255,6 +414,7 @@ class ProductionPlanner:
             count = math.ceil(exact - 1e-9)
             unit_power = int((self.machines.get(machine_name) or {}).get("power", 20))
             total_power += count * unit_power
+            m_env = machine_env_map.get((item, machine_name), 0)
             machines_out.append(
                 {
                     "item": item,
@@ -262,6 +422,8 @@ class ProductionPlanner:
                     "exact": exact,
                     "count": count,
                     "power": count * unit_power,
+                    "gas_env": m_env,
+                    "env_label": gas_env_label(m_env),
                 }
             )
             if item in node_info:
@@ -314,6 +476,7 @@ class ProductionPlanner:
             {"from": src_item, "to": dst_item, "rate": erate}
             for (src_item, dst_item), erate in edge_totals.items()
         ]
+        uses_gas_env = any(int(n.get("gas_env") or 0) > 0 for n in node_info.values())
 
         return {
             "target": target,
@@ -321,6 +484,7 @@ class ProductionPlanner:
             "machines": machines_out,
             "raw_inputs": raw_out,
             "total_power": total_power,
+            "uses_gas_env": uses_gas_env,
             "tree_lines": tree_lines,
             "graph": {
                 "nodes": list(node_info.values()),

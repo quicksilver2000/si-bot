@@ -113,6 +113,103 @@ def test_production_planner_prefers_synthesis_over_phase_transmuter(tmp_path: Pa
     assert abs(xiranite_nodes[0]["rate"] - 60.0) < 1e-6
 
 
+def test_production_planner_selects_highest_efficiency_stable_env_and_crop_recipe(
+    tmp_path: Path,
+) -> None:
+    base_file = tmp_path / "base.json"
+    base_file.write_text('{"machines": {}, "raw_items": ["清水"], "recipes": []}', encoding="utf-8")
+    planner = ProductionPlanner(base_file)
+    planner.merge_recipes(
+        {
+            "machines": {
+                "种植机": {"id": "planter_1", "power": 20},
+                "采种机": {"id": "seedcollector_1", "power": 10},
+                "精炼炉": {"id": "furnance_1", "power": 5},
+                "天有洪炉": {"id": "xiranite_oven_1", "power": 50},
+            },
+            "recipes": [
+                {
+                    "formula_id": "planter_grass_1",
+                    "output": "锦草",
+                    "output_qty": 2,
+                    "time_sec": 2,
+                    "machine": "种植机",
+                    "machine_id": "planter_1",
+                    "inputs": {"锦草种子": 1, "清水": 1},
+                },
+                {
+                    "formula_id": "seed_grass_1",
+                    "output": "锦草种子",
+                    "output_qty": 1,
+                    "time_sec": 2,
+                    "machine": "采种机",
+                    "machine_id": "seedcollector_1",
+                    "inputs": {"锦草": 1},
+                },
+                {
+                    "formula_id": "carbon_moss",
+                    "output": "碳块",
+                    "output_qty": 1,
+                    "time_sec": 2,
+                    "machine": "精炼炉",
+                    "machine_id": "furnance_1",
+                    "inputs": {"荞花": 1},
+                },
+                {
+                    "formula_id": "carbon_grass",
+                    "output": "碳块",
+                    "output_qty": 2,
+                    "time_sec": 2,
+                    "machine": "精炼炉",
+                    "machine_id": "furnance_1",
+                    "inputs": {"锦草": 1},
+                },
+                {
+                    "formula_id": "xiranite_normal",
+                    "output": "息壤",
+                    "output_qty": 1,
+                    "time_sec": 2,
+                    "gas_env": 0,
+                    "machine": "天有洪炉",
+                    "machine_id": "xiranite_oven_1",
+                    "inputs": {"稳定碳块": 2, "清水": 1},
+                },
+                {
+                    "formula_id": "xiranite_stable_env",
+                    "output": "息壤",
+                    "output_qty": 1,
+                    "time_sec": 2,
+                    "gas_env": 1,
+                    "machine": "天有洪炉",
+                    "machine_id": "xiranite_oven_1",
+                    "inputs": {"碳块": 1, "清水": 1},
+                },
+                {
+                    "formula_id": "dense_carbon_block",
+                    "output": "稳定碳块",
+                    "output_qty": 1,
+                    "time_sec": 2,
+                    "machine": "精炼炉",
+                    "machine_id": "furnance_1",
+                    "inputs": {"致密碳粉末": 1},
+                },
+            ],
+        }
+    )
+
+    plan = planner.solve("息壤", 30.0)
+    assert plan["uses_gas_env"] is True
+    assert not any("稳定碳块" in n["item"] for n in plan["graph"]["nodes"])
+    raw_map = {r["item"]: r["rate"] for r in plan["raw_inputs"]}
+    assert raw_map == {"清水": 30.0, "锦草": 15.0}
+    xiranite_node = next(n for n in plan["graph"]["nodes"] if n["item"] == "息壤")
+    assert xiranite_node["env_label"] == "稳定环境"
+    assert any("稳定环境" in line for line in plan["tree_lines"])
+    # /配方 returns recipes sorted with highest efficiency first
+    all_xiranite = planner.get_all_recipes("息壤")
+    assert all_xiranite[0]["formula_id"] == "xiranite_stable_env"
+
+
 def test_production_planner_cycle_guard(tmp_path: Path) -> None:
     cycle_file = tmp_path / "cycle.json"
     cycle_file.write_text(

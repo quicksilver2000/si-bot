@@ -205,10 +205,13 @@ class EndfieldDataStore:
             isinstance(self.data.get("gacha_pools"), dict) and self.data.get("gacha_pools")
         ):
             return True
-        if self.version == "endfield-data-synced" and not (
-            (self.data.get("recipes") or {}).get("machines")
-        ):
-            return True
+        if self.version == "endfield-data-synced":
+            recipes_block = self.data.get("recipes") or {}
+            if not recipes_block.get("machines"):
+                return True
+            compiled_list = recipes_block.get("recipes") or []
+            if compiled_list and "gas_env" not in compiled_list[0]:
+                return True
         return False
 
     # === Fuzzy Lookups ===
@@ -776,6 +779,7 @@ class EndfieldDataStore:
                         "output_id": out_id,
                         "output_qty": out_qty,
                         "time_sec": max(1, int(rec.get("progressRound", 2) or 2)),
+                        "gas_env": int(rec.get("gasEnv", 0) or 0),
                         "machine": machine_names.get(mid, mid),
                         "machine_id": mid,
                         "aliases": [out_id] if out_id != out_name else [],

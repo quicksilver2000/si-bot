@@ -918,6 +918,7 @@ def render_production_card(
 
     # Main visual flowchart / block diagram panel
     has_cycle = any(bool(n.get("has_cycle")) or n.get("kind") == "cycle" for n in nodes_by_name.values())
+    has_env = any(bool(n.get("env_label")) or int(n.get("gas_env") or 0) > 0 for n in nodes_by_name.values())
     draw_panel(draw, (24, y, width - 24, y + diag_panel_h), accent=GREEN)
     draw.text((42, y + 14), "生产工艺流程图 // AIC 产线框图", font=get_font(18), fill=GREEN)
 
@@ -927,6 +928,8 @@ def render_production_card(
         ("中间加工", YELLOW),
         ("目标产物", GREEN),
     ]
+    if has_env:
+        legend_items.append(("稳定环境", PURPLE))
     if has_cycle:
         legend_items.append(("循环截断", RED))
     lx = width - 42
@@ -1088,7 +1091,17 @@ def render_production_card(
         disp_name = _truncate_px(draw, n_name, title_font, avail_text_w)
         draw.text((nx0 + 62, ny0 + 11), disp_name, font=title_font, fill=TEXT)
         rate_str = f"{_fmt_prod_rate(float(node.get('rate', 0.0) or 0.0))} /min"
-        draw.text((nx0 + 62, ny0 + 34), rate_str, font=get_font(13), fill=accent)
+        rate_font = get_font(13)
+        draw.text((nx0 + 62, ny0 + 34), rate_str, font=rate_font, fill=accent)
+        env_label = str(node.get("env_label") or "").strip()
+        if env_label:
+            rw = int(draw.textlength(rate_str, font=rate_font))
+            efont = get_font(10)
+            ew = int(draw.textlength(env_label, font=efont)) + 10
+            ex0 = nx0 + 62 + rw + 6
+            if ex0 + ew <= nx1 - 8:
+                draw.rectangle([(ex0, ny0 + 33), (ex0 + ew, ny0 + 49)], fill=(38, 28, 56), outline=PURPLE, width=1)
+                draw.text((ex0 + ew // 2, ny0 + 41), env_label, font=efont, fill=PURPLE, anchor="mm")
 
         # Horizontal divider
         div_y = ny0 + 61
@@ -1165,6 +1178,14 @@ def render_production_card(
                 font_size=12,
             )
             draw.text((row_x0 + 52, my + 7), m_name, font=get_font(15), fill=TEXT)
+            m_env_label = str(m.get("env_label") or "").strip()
+            if m_env_label:
+                mw = int(draw.textlength(m_name, font=get_font(15)))
+                efont = get_font(11)
+                ew = int(draw.textlength(m_env_label, font=efont)) + 12
+                ex0 = row_x0 + 52 + mw + 8
+                draw.rectangle([(ex0, my + 6), (ex0 + ew, my + 24)], fill=(38, 28, 56), outline=PURPLE, width=1)
+                draw.text((ex0 + ew // 2, my + 15), m_env_label, font=efont, fill=PURPLE, anchor="mm")
             m_sub = f"×{m_cnt} 台 (精确 {m_exact:.2f})"
             draw.text((row_x0 + 52, my + 28), m_sub, font=get_font(12), fill=YELLOW)
 
@@ -1214,7 +1235,7 @@ def render_production_card(
             draw.text((row_x1 - 10, iy + 24), f"{r_rate:.2f} /min", font=get_font(16), fill=CYAN, anchor="rm")
             iy += row_h
 
-    draw_footer(draw, width, height, "数据来源: EndfieldData + 华法琳Wiki | 用法: /合成查询 <物品> [目标速率/min]")
+    draw_footer(draw, width, height, "数据来源: EndfieldData + 华法琳Wiki · 已优先选用当前版本最高效合成工艺 | 用法: /合成查询 <物品> [目标速率/min]")
     return image_to_png_bytes(img)
 
 

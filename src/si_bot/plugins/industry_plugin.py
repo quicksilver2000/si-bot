@@ -6,6 +6,7 @@ import asyncio
 
 from si_bot.framework import BotRouter, CommandContext
 from si_bot.integrations import EndfieldDataStore, ProductionPlanner, WarfarinWikiClient
+from si_bot.integrations.production import gas_env_label
 from si_bot.render import render_production_card
 
 
@@ -144,15 +145,27 @@ def register_industry_plugin(router: BotRouter) -> None:
         if not ctx.args:
             await ctx.reply_text(f"用法：/配方 <物品名>\n支持物品：{'、'.join(planner.list_items())}")
             return
-        recipe = planner.get_recipe(ctx.args[0])
-        if not recipe:
+        recipes = planner.get_all_recipes(ctx.args[0])
+        if not recipes:
             await ctx.reply_text(f"未找到配方：{ctx.args[0]}")
             return
-        inputs_str = " + ".join(f"{k}x{v}" for k, v in (recipe.get("inputs") or {}).items())
-        await ctx.reply_text(
-            f"[{recipe['output']}] 设备：{recipe['machine']} ({recipe['time_sec']}s/次)\n"
-            f"输入：{inputs_str} -> 输出：{recipe['output']}x{recipe['output_qty']}"
-        )
+        lines: list[str] = []
+        for idx, recipe in enumerate(recipes[:4]):
+            inputs_str = " + ".join(
+                f"{k}x{v}" for k, v in (recipe.get("inputs") or {}).items()
+            )
+            env_tag = gas_env_label(recipe.get("gas_env"))
+            tags: list[str] = []
+            if idx == 0:
+                tags.append("推荐最高效")
+            if env_tag:
+                tags.append(env_tag)
+            tag_str = f" [{' · '.join(tags)}]" if tags else ""
+            lines.append(
+                f"[{recipe['output']}]{tag_str} 设备：{recipe['machine']} ({recipe['time_sec']}s/次)\n"
+                f"输入：{inputs_str} -> 输出：{recipe['output']}x{recipe['output_qty']}"
+            )
+        await ctx.reply_text("\n".join(lines))
 
     @router.command(
         "bp_save",
