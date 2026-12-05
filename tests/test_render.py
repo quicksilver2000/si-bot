@@ -191,10 +191,38 @@ def test_all_card_renderers_produce_valid_png() -> None:
             6.0,
             {
                 "total_power": 145,
-                "machines": [{"machine": "封装机", "count": 1, "exact": 1.0, "item": "初级源石电池"}],
+                "machines": [{"machine": "封装机", "count": 1, "exact": 1.0, "item": "初级源石电池", "power": 50}],
                 "raw_inputs": [{"item": "源石矿", "rate": 60.0}],
                 "tree_lines": ["初级源石电池: 6.00/min (封装机 x1.00)"],
             },
+        )
+    )
+    _assert_valid_png(
+        render_production_card(
+            "重息壤",
+            12.0,
+            {
+                "total_power": 360,
+                "machines": [
+                    {"machine": "平衡炉", "count": 1, "exact": 1.0, "item": "重息壤", "power": 50},
+                    {"machine": "平衡炉", "count": 5, "exact": 5.0, "item": "明状息壤", "power": 250},
+                ],
+                "raw_inputs": [{"item": "清水", "rate": 60.0}],
+                "graph": {
+                    "nodes": [
+                        {"item": "清水", "rate": 60.0, "kind": "raw", "machine": "", "exact": 0, "count": 0},
+                        {"item": "明状息壤", "rate": 30.0, "kind": "crafted", "machine": "平衡炉", "exact": 5.0, "count": 5},
+                        {"item": "重息壤", "rate": 12.0, "kind": "target", "machine": "平衡炉", "exact": 1.0, "count": 1},
+                    ],
+                    "edges": [
+                        {"from": "清水", "to": "明状息壤", "rate": 60.0},
+                        {"from": "明状息壤", "to": "重息壤", "rate": 30.0},
+                    ],
+                    "layers": [["清水"], ["明状息壤"], ["重息壤"]],
+                },
+            },
+            item_icons={"重息壤": icon_buf.getvalue(), "清水": icon_buf.getvalue()},
+            machine_icons={"平衡炉": icon_buf.getvalue()},
         )
     )
 

@@ -2,8 +2,10 @@
 
 from __future__ import annotations
 
+import asyncio
+
 from si_bot.framework import BotRouter, CommandContext
-from si_bot.integrations import ProductionPlanner
+from si_bot.integrations import EndfieldDataStore, ProductionPlanner, WarfarinWikiClient
 from si_bot.render import render_production_card
 
 
@@ -41,7 +43,93 @@ def register_industry_plugin(router: BotRouter) -> None:
             await ctx.reply_text(str(exc))
             return
 
-        png = render_production_card(plan["target"], plan["rate"], plan)
+        item_icons: dict[str, bytes] = {}
+        machine_icons: dict[str, bytes] = {}
+        warfarin: WarfarinWikiClient | None = ctx.services.get("warfarin")
+        gamedata: EndfieldDataStore | None = ctx.services.get("gamedata")
+
+        if warfarin is not None:
+            graph = plan.get("graph") or {}
+            item_hints: dict[str, str] = {plan["target"]: ""}
+            machine_hints: dict[str, tuple[str, str]] = {}
+
+            for n in graph.get("nodes") or []:
+                iname = str(n.get("item") or "")
+                iid = str(n.get("item_id") or "")
+                if iname:
+                    item_hints.setdefault(iname, iid)
+                    if iid and not item_hints[iname]:
+                        item_hints[iname] = iid
+                mname = str(n.get("machine") or "")
+                mid = str(n.get("machine_id") or "")
+                if mname:
+                    m_meta = planner.machines.get(mname) or {}
+                    machine_hints.setdefault(
+                        mname,
+                        (str(m_meta.get("icon_id") or ""), mid or str(m_meta.get("id") or "")),
+                    )
+
+            for m in plan.get("machines") or []:
+                mname = str(m.get("machine") or "")
+                if mname and mname not in machine_hints:
+                    m_meta = planner.machines.get(mname) or {}
+                    machine_hints[mname] = (
+                        str(m_meta.get("icon_id") or ""),
+                        str(m_meta.get("id") or ""),
+                    )
+                iname = str(m.get("item") or "")
+                if iname:
+                    item_hints.setdefault(iname, "")
+
+            for raw in plan.get("raw_inputs") or []:
+                iname = str(raw.get("item") or "")
+                if iname:
+                    item_hints.setdefault(iname, "")
+
+            if gamedata is not None:
+                for iname, cur_id in list(item_hints.items()):
+                    if not cur_id:
+                        matched = gamedata.find_item(iname)
+                        if (
+                            matched
+                            and str(matched.get("name") or "").strip().lower()
+                            == iname.strip().lower()
+                        ):
+                            item_hints[iname] = str(
+                                matched.get("icon_id") or matched.get("id") or ""
+                            )
+
+            item_names = list(item_hints.keys())
+            machine_names = list(machine_hints.keys())
+            tasks = [
+                warfarin.fetch_item_icon(item_id=item_hints[name], item_name=name)
+                for name in item_names
+            ] + [
+                warfarin.fetch_facility_icon(
+                    machine_name=name,
+                    icon_id=machine_hints[name][0],
+                    machine_id=machine_hints[name][1],
+                )
+                for name in machine_names
+            ]
+            results = await asyncio.gather(*tasks, return_exceptions=True)
+            for idx, name in enumerate(item_names):
+                res = results[idx]
+                if isinstance(res, bytes) and res:
+                    item_icons[name] = res
+            offset = len(item_names)
+            for idx, name in enumerate(machine_names):
+                res = results[offset + idx]
+                if isinstance(res, bytes) and res:
+                    machine_icons[name] = res
+
+        png = render_production_card(
+            plan["target"],
+            plan["rate"],
+            plan,
+            item_icons=item_icons or None,
+            machine_icons=machine_icons or None,
+        )
         await ctx.reply_image(png)
 
     @router.command(

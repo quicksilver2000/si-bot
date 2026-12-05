@@ -7,6 +7,27 @@ import math
 from pathlib import Path
 from typing import Any
 
+_PHASE_CONVERSION_MACHINES = frozenset({"液气转化机", "固气转化机", "拆解机"})
+
+
+def _recipe_sort_key(rec: dict[str, Any]) -> tuple[int, float, str]:
+    """Prefer primary synthesis recipes over reversible phase-conversion or dismantling."""
+    mid = str(rec.get("machine_id") or "")
+    mname = str(rec.get("machine") or "")
+    is_transmuter = (
+        1
+        if (
+            mid.startswith("transmuter")
+            or mid.startswith("dismantler")
+            or mname in _PHASE_CONVERSION_MACHINES
+        )
+        else 0
+    )
+    out_qty = max(1.0, float(rec.get("output_qty", 1) or 1))
+    time_sec = max(1.0, float(rec.get("time_sec", 2) or 2))
+    rate_per_sec = out_qty / time_sec
+    return (is_transmuter, -rate_per_sec, str(rec.get("formula_id") or mname))
+
 
 class ProductionPlanner:
     """Recursive AIC production line solver inspired by endfield-calc and aepc."""
@@ -16,6 +37,8 @@ class ProductionPlanner:
         self.machines: dict[str, dict[str, Any]] = {}
         self.raw_items: set[str] = set()
         self.recipes: dict[str, dict[str, Any]] = {}
+        self.recipes_by_output: dict[str, list[dict[str, Any]]] = {}
+        self._local_outputs: set[str] = set()
         self.aliases: dict[str, str] = {}
         self.load()
 
@@ -34,11 +57,15 @@ class ProductionPlanner:
         self.machines = data.get("machines") or {}
         self.raw_items = set(data.get("raw_items") or [])
         self.recipes = {}
+        self.recipes_by_output = {}
+        self._local_outputs = set()
         self.aliases = {}
 
         for r in data.get("recipes") or []:
             out_name = str(r["output"])
+            self._local_outputs.add(out_name)
             self.recipes[out_name] = r
+            self.recipes_by_output.setdefault(out_name, []).append(r)
             self.aliases[out_name.lower()] = out_name
             for alias in r.get("aliases") or []:
                 self.aliases[str(alias).lower()] = out_name
@@ -47,16 +74,28 @@ class ProductionPlanner:
         """Merge additional recipes (e.g., synced from EndfieldData) without overwriting local ones."""
         if not extra_data:
             return 0
-        added = 0
+        for mname, meta in (extra_data.get("machines") or {}).items():
+            if isinstance(meta, dict):
+                self.machines.setdefault(str(mname), dict(meta))
+
+        grouped: dict[str, list[dict[str, Any]]] = {}
         for r in extra_data.get("recipes") or []:
             out_name = str(r.get("output") or "").strip()
-            if not out_name or out_name in self.recipes:
+            if not out_name or out_name in self._local_outputs:
                 continue
-            self.recipes[out_name] = r
-            self.aliases[out_name.lower()] = out_name
-            for alias in r.get("aliases") or []:
-                self.aliases.setdefault(str(alias).lower(), out_name)
-            added += 1
+            grouped.setdefault(out_name, []).append(r)
+
+        added = 0
+        for out_name, candidates in grouped.items():
+            sorted_cands = sorted(candidates, key=_recipe_sort_key)
+            if out_name not in self.recipes:
+                added += 1
+            self.recipes_by_output[out_name] = sorted_cands
+            self.recipes[out_name] = sorted_cands[0]
+            self.aliases.setdefault(out_name.lower(), out_name)
+            for rec in sorted_cands:
+                for alias in rec.get("aliases") or []:
+                    self.aliases.setdefault(str(alias).lower(), out_name)
         return added
 
     def resolve_item(self, query: str) -> str | None:
@@ -80,8 +119,21 @@ class ProductionPlanner:
     def list_items(self) -> list[str]:
         return sorted(self.recipes.keys())
 
+    def _pick_recipe(self, item: str, visited: set[str]) -> dict[str, Any] | None:
+        candidates = self.recipes_by_output.get(item)
+        if not candidates and item in self.recipes:
+            candidates = [self.recipes[item]]
+        if not candidates:
+            return None
+        blocked = visited | {item}
+        for rec in candidates:
+            inputs = rec.get("inputs") or {}
+            if not any(in_name in blocked for in_name in inputs):
+                return rec
+        return None
+
     def solve(self, item_query: str, target_rate_per_min: float = 6.0) -> dict[str, Any]:
-        """Solve required machines, power, raw inputs, and tree view for `target_rate_per_min`."""
+        """Solve machines, power, raw inputs, tree view, and layered DAG for `target_rate_per_min`."""
         target = self.resolve_item(item_query)
         if not target:
             raise KeyError(f"未找到物品配方: {item_query}")
@@ -91,23 +143,73 @@ class ProductionPlanner:
         machine_totals: dict[tuple[str, str], float] = {}
         raw_totals: dict[str, float] = {}
         tree_lines: list[str] = []
+        node_info: dict[str, dict[str, Any]] = {}
+        edge_totals: dict[tuple[str, str], float] = {}
+        reverse_deps: dict[str, list[str]] = {}
 
-        def _walk(item: str, rate: float, depth: int, visited: set[str]) -> None:
+        def _ensure_node(name: str, default_kind: str, item_id: str = "") -> dict[str, Any]:
+            node = node_info.get(name)
+            if node is None:
+                node = {
+                    "item": name,
+                    "item_id": item_id,
+                    "rate": 0.0,
+                    "kind": default_kind,
+                    "machine": "",
+                    "machine_id": "",
+                    "exact": 0.0,
+                    "count": 0,
+                    "power": 0,
+                    "time_sec": 0.0,
+                    "has_cycle": False,
+                }
+                node_info[name] = node
+            elif item_id and not node["item_id"]:
+                node["item_id"] = item_id
+            return node
+
+        def _walk(
+            item: str,
+            rate: float,
+            depth: int,
+            visited: set[str],
+            item_id_hint: str = "",
+        ) -> None:
             indent = "  " * depth
             prefix = f"{indent}├─ " if depth > 0 else ""
 
-            if item in self.raw_items or item not in self.recipes or item in visited:
+            is_cycle = item in visited
+            recipe = None
+            if not (item in self.raw_items or item not in self.recipes or is_cycle):
+                recipe = self._pick_recipe(item, visited)
+                if recipe is None:
+                    is_cycle = True
+
+            if recipe is None:
                 raw_totals[item] = raw_totals.get(item, 0.0) + rate
-                tag = " [循环截断]" if item in visited else " [原料]"
+                tag = " [循环截断]" if is_cycle else " [原料]"
                 tree_lines.append(f"{prefix}{item}: {rate:.2f}/min{tag}")
+                node = _ensure_node(
+                    item,
+                    "cycle" if is_cycle else "raw",
+                    item_id_hint,
+                )
+                node["rate"] += rate
+                if is_cycle:
+                    node["has_cycle"] = True
                 return
 
-            recipe = self.recipes[item]
-            out_qty = float(recipe.get("output_qty", 1))
-            time_sec = float(recipe.get("time_sec", 2))
+            out_qty = float(recipe.get("output_qty", 1) or 1)
+            time_sec = float(recipe.get("time_sec", 2) or 2)
             rate_per_machine = (out_qty / time_sec) * 60.0
             exact_machines = rate / rate_per_machine
             machine_name = str(recipe.get("machine", "制造机"))
+            machine_id = str(
+                recipe.get("machine_id")
+                or (self.machines.get(machine_name) or {}).get("id")
+                or ""
+            )
+            out_id = str(recipe.get("output_id") or item_id_hint or "")
 
             key = (item, machine_name)
             machine_totals[key] = machine_totals.get(key, 0.0) + exact_machines
@@ -115,11 +217,35 @@ class ProductionPlanner:
                 f"{prefix}{item}: {rate:.2f}/min ({machine_name} x{exact_machines:.2f})"
             )
 
+            node = _ensure_node(item, "target" if depth == 0 else "crafted", out_id)
+            if depth == 0:
+                node["kind"] = "target"
+            elif node["kind"] not in ("target", "crafted"):
+                node["kind"] = "crafted"
+            node["rate"] += rate
+            node["machine"] = machine_name
+            if machine_id and not node["machine_id"]:
+                node["machine_id"] = machine_id
+            node["exact"] += exact_machines
+            node["time_sec"] = time_sec
+
             next_visited = visited | {item}
             inputs: dict[str, float] = recipe.get("inputs") or {}
+            input_ids: dict[str, str] = recipe.get("input_ids") or {}
+            deps = reverse_deps.setdefault(item, [])
             for in_name, in_qty in inputs.items():
                 child_rate = rate * (float(in_qty) / out_qty)
-                _walk(in_name, child_rate, depth + 1, next_visited)
+                edge_key = (in_name, item)
+                edge_totals[edge_key] = edge_totals.get(edge_key, 0.0) + child_rate
+                if in_name not in deps:
+                    deps.append(in_name)
+                _walk(
+                    in_name,
+                    child_rate,
+                    depth + 1,
+                    next_visited,
+                    str(input_ids.get(in_name) or ""),
+                )
 
         _walk(target, target_rate_per_min, 0, set())
 
@@ -138,10 +264,55 @@ class ProductionPlanner:
                     "power": count * unit_power,
                 }
             )
+            if item in node_info:
+                node_info[item]["count"] = count
+                node_info[item]["power"] = count * unit_power
 
         raw_out = [
             {"item": name, "rate": rate}
             for name, rate in sorted(raw_totals.items(), key=lambda kv: kv[0])
+        ]
+
+        # Build strictly left-to-right topological layers from target backwards
+        dist_from_target: dict[str, int] = {target: 0}
+        consumers: dict[str, list[str]] = {}
+        for src_item, dst_item in edge_totals:
+            consumers.setdefault(src_item, []).append(dst_item)
+
+        def _assign_depth(u: str, depth: int, path: set[str]) -> None:
+            for dep in reverse_deps.get(u, []):
+                if dep in path:
+                    continue
+                if depth + 1 > dist_from_target.get(dep, -1):
+                    dist_from_target[dep] = depth + 1
+                    _assign_depth(dep, depth + 1, path | {dep})
+
+        _assign_depth(target, 0, {target})
+        max_dist = max(dist_from_target.values(), default=0)
+
+        col_buckets: dict[int, list[str]] = {}
+        for name in node_info:
+            col = max_dist - dist_from_target.get(name, 0)
+            col_buckets.setdefault(col, []).append(name)
+
+        num_cols = max_dist + 1
+        row_index: dict[str, float] = {target: 0.0}
+        temp_layers: list[list[str]] = [col_buckets.get(c, []) for c in range(num_cols)]
+        for c in range(num_cols - 1, -1, -1):
+            col_nodes = temp_layers[c]
+            if c < num_cols - 1:
+                def _barycenter(n: str) -> tuple[float, float, str]:
+                    cons = [dst for dst in consumers.get(n, []) if dst in row_index]
+                    avg_row = sum(row_index[dst] for dst in cons) / len(cons) if cons else 0.0
+                    return (avg_row, -float(node_info[n]["rate"]), n)
+
+                col_nodes.sort(key=_barycenter)
+            for idx, n in enumerate(col_nodes):
+                row_index[n] = float(idx)
+
+        edges_out = [
+            {"from": src_item, "to": dst_item, "rate": erate}
+            for (src_item, dst_item), erate in edge_totals.items()
         ]
 
         return {
@@ -151,4 +322,9 @@ class ProductionPlanner:
             "raw_inputs": raw_out,
             "total_power": total_power,
             "tree_lines": tree_lines,
+            "graph": {
+                "nodes": list(node_info.values()),
+                "edges": edges_out,
+                "layers": temp_layers,
+            },
         }

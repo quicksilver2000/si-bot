@@ -52,6 +52,28 @@ _MAIN_ATTR_MAP = {
     42: "意志",
 }
 
+_FACILITY_NAME_ALIASES: dict[str, str] = {
+    "装配机": "装备原件机",
+    "采矿机": "电驱矿机",
+    "发电站": "热能池",
+}
+
+_ITEM_NAME_ALIASES: dict[str, str] = {
+    "源石矿": "源矿",
+    "初级源石电池": "低容谷地电池",
+    "中级源石电池": "中容谷地电池",
+    "高级源石电池": "高容谷地电池",
+    "密致源石粉": "致密源石粉末",
+    "铁制零件": "蓝铁零件",
+    "铁制瓶": "蓝铁瓶",
+    "紫晶瓶": "紫晶质瓶",
+    "荞花胶囊": "荞愈胶囊",
+}
+
+_EXCLUDED_ITEM_TYPES = frozenset(
+    {"系统蓝图", "STA协议模板", "配方解锁", "装备制造模板", "普通设备", "功能设备", "装备"}
+)
+
 _SKILL_ORDER: tuple[tuple[int, str], ...] = (
     (0, "普攻"),
     (1, "战技"),
@@ -284,6 +306,33 @@ class WarfarinWikiClient:
         resp = route_data.get("response") or {}
         items = resp.get("data") or []
         return [it for it in items if isinstance(it, dict)]
+
+    async def get_items_index(self) -> list[dict[str, Any]]:
+        decoded = await self._fetch_turbo_json(
+            f"{self.SITE_BASE}/cn/items.data",
+            "items_index.json",
+        )
+        route_data = self._extract_route_data(decoded, "routes/$lang.items._index")
+        resp = route_data.get("response") or {}
+        items = resp.get("data") or []
+        return [it for it in items if isinstance(it, dict)]
+
+    async def get_facilities_index(self) -> list[dict[str, Any]]:
+        decoded = await self._fetch_turbo_json(
+            f"{self.SITE_BASE}/cn/facilities.data",
+            "facilities_index.json",
+        )
+        route_data = self._extract_route_data(decoded, "routes/$lang.facilities._index")
+        resp = route_data.get("response") or {}
+        groups = resp.get("data") or []
+        entries: list[dict[str, Any]] = []
+        for grp in groups:
+            if not isinstance(grp, dict):
+                continue
+            for entry in grp.get("entries") or []:
+                if isinstance(entry, dict):
+                    entries.append(entry)
+        return entries
 
     @staticmethod
     def _match_index_entry(entries: list[dict[str, Any]], query: str) -> dict[str, Any] | None:
@@ -650,3 +699,132 @@ class WarfarinWikiClient:
             ],
             f"{wid}_icon.img",
         )
+
+    @staticmethod
+    def _resolve_item_icon_id(
+        items: list[dict[str, Any]], query: str, *, allow_facilities: bool = False
+    ) -> str:
+        raw_q = query.strip()
+        if not raw_q:
+            return ""
+        queries = [raw_q.lower()]
+        aliased = _ITEM_NAME_ALIASES.get(raw_q)
+        if aliased:
+            queries.append(aliased.lower())
+
+        def _is_excluded(entry: dict[str, Any]) -> bool:
+            if entry.get("iconCompositeId") or int(entry.get("type") or 0) == 64:
+                return True
+            if not allow_facilities and str(entry.get("typeName") or "") in _EXCLUDED_ITEM_TYPES:
+                return True
+            return False
+
+        # 1. Exact non-blueprint / non-facility match
+        for q in queries:
+            for entry in items:
+                if _is_excluded(entry):
+                    continue
+                if (
+                    str(entry.get("name", "")).lower() == q
+                    or str(entry.get("id", "")).lower() == q
+                ):
+                    return str(entry.get("iconId") or entry.get("id") or "")
+        # 2. Any exact match
+        for q in queries:
+            for entry in items:
+                if (
+                    str(entry.get("name", "")).lower() == q
+                    or str(entry.get("id", "")).lower() == q
+                ):
+                    return str(entry.get("iconId") or entry.get("id") or "")
+        # 3. Filtered substring match
+        for q in queries:
+            for entry in items:
+                if _is_excluded(entry):
+                    continue
+                if q in str(entry.get("name", "")).lower() or q in str(entry.get("id", "")).lower():
+                    return str(entry.get("iconId") or entry.get("id") or "")
+        return ""
+
+    async def fetch_item_icon(self, item_id: str = "", item_name: str = "") -> bytes | None:
+        """Fetch and disk-cache an item icon PNG/WebP from Warfarin CDN."""
+        iid = item_id.strip()
+        if iid:
+            raw = await self._fetch_image_cached(
+                [
+                    f"{self.IMAGE_BASE_STATIC}/v5/itemicon/{iid}.webp",
+                    f"{self.IMAGE_BASE_ASSETS}/v5/itemicon/{iid}.png",
+                ],
+                f"{iid}_icon.img",
+            )
+            if raw:
+                return raw
+
+        if item_name:
+            try:
+                resolved = self._resolve_item_icon_id(await self.get_items_index(), item_name)
+                if resolved and resolved != iid:
+                    return await self._fetch_image_cached(
+                        [
+                            f"{self.IMAGE_BASE_STATIC}/v5/itemicon/{resolved}.webp",
+                            f"{self.IMAGE_BASE_ASSETS}/v5/itemicon/{resolved}.png",
+                        ],
+                        f"{resolved}_icon.img",
+                    )
+            except Exception as exc:
+                logger.debug("Item icon index lookup failed for %s: %s", item_name, exc)
+        return None
+
+    async def fetch_facility_icon(
+        self, machine_name: str = "", icon_id: str = "", machine_id: str = ""
+    ) -> bytes | None:
+        """Fetch and disk-cache a production facility/machine icon from Warfarin CDN."""
+        candidates: list[str] = []
+        target_name = _FACILITY_NAME_ALIASES.get(machine_name.strip(), machine_name.strip())
+
+        try:
+            facilities = await self.get_facilities_index()
+            mid = machine_id.strip().lower()
+            if mid:
+                for entry in facilities:
+                    if str(entry.get("id", "")).lower() == mid:
+                        cid = str(entry.get("iconId") or "").strip()
+                        if cid and cid not in candidates:
+                            candidates.append(cid)
+            for q in (target_name, machine_name.strip()):
+                if not q:
+                    continue
+                entry = self._match_index_entry(facilities, q)
+                if entry:
+                    cid = str(entry.get("iconId") or "").strip()
+                    if cid and cid not in candidates:
+                        candidates.append(cid)
+        except Exception as exc:
+            logger.debug("Facility index lookup failed for %s: %s", machine_name, exc)
+
+        if icon_id.strip() and icon_id.strip() not in candidates:
+            candidates.append(icon_id.strip())
+
+        if not candidates and (target_name or machine_name.strip()):
+            try:
+                items = await self.get_items_index()
+                for q in (target_name, machine_name.strip()):
+                    if not q:
+                        continue
+                    cid = self._resolve_item_icon_id(items, q, allow_facilities=True)
+                    if cid and cid not in candidates:
+                        candidates.append(cid)
+            except Exception as exc:
+                logger.debug("Facility fallback item lookup failed for %s: %s", machine_name, exc)
+
+        for cid in candidates:
+            raw = await self._fetch_image_cached(
+                [
+                    f"{self.IMAGE_BASE_STATIC}/v5/itemicon/{cid}.webp",
+                    f"{self.IMAGE_BASE_ASSETS}/v5/itemicon/{cid}.png",
+                ],
+                f"{cid}_icon.img",
+            )
+            if raw:
+                return raw
+        return None

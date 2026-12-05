@@ -205,6 +205,10 @@ class EndfieldDataStore:
             isinstance(self.data.get("gacha_pools"), dict) and self.data.get("gacha_pools")
         ):
             return True
+        if self.version == "endfield-data-synced" and not (
+            (self.data.get("recipes") or {}).get("machines")
+        ):
+            return True
         return False
 
     # === Fuzzy Lookups ===
@@ -589,6 +593,7 @@ class EndfieldDataStore:
                 item_name_by_id[iid] = name
                 items_out[iid] = {
                     "id": iid,
+                    "icon_id": str(it.get("iconId") or iid),
                     "name": name,
                     "rarity": int(it.get("rarity", 1) or 1),
                     "item_type": str(it.get("type", "道具")),
@@ -713,10 +718,28 @@ class EndfieldDataStore:
 
         # Compile FactoryMachineCraftTable -> ProductionPlanner recipes format
         machine_names: dict[str, str] = {}
+        machines_meta: dict[str, dict[str, Any]] = {}
         if isinstance(building_tbl, dict):
             for bid, b in building_tbl.items():
-                if isinstance(b, dict):
-                    machine_names[bid] = _resolve_i18n(b.get("name"), i18n, bid)
+                if not isinstance(b, dict):
+                    continue
+                bname = _resolve_i18n(b.get("name"), i18n, bid)
+                machine_names[bid] = bname
+                power = int(b.get("powerConsume", 20) or 20)
+                icon_on_panel = str(b.get("iconOnPanel") or "")
+                icon_id = (
+                    f"item_{icon_on_panel[5:]}"
+                    if icon_on_panel.startswith("icon_")
+                    else (icon_on_panel or f"item_port_{bid}")
+                )
+                existing_meta = machines_meta.get(bname)
+                if not existing_meta or (int(existing_meta.get("power", 0) or 0) <= 0 < power):
+                    machines_meta[bname] = {
+                        "id": bid,
+                        "name": bname,
+                        "power": power,
+                        "icon_id": icon_id,
+                    }
 
         compiled_recipes: list[dict[str, Any]] = []
         if isinstance(craft_tbl, dict):
@@ -735,22 +758,29 @@ class EndfieldDataStore:
                 out_name = item_name_by_id.get(out_id, out_id)
 
                 inputs_map: dict[str, int] = {}
+                input_ids_map: dict[str, str] = {}
                 for ing in ingredients:
                     for g in (ing or {}).get("group") or []:
                         iid = str(g.get("id", ""))
                         if iid:
-                            inputs_map[item_name_by_id.get(iid, iid)] = int(g.get("count", 1) or 1)
+                            in_name = item_name_by_id.get(iid, iid)
+                            inputs_map[in_name] = int(g.get("count", 1) or 1)
+                            input_ids_map[in_name] = iid
                 if not inputs_map:
                     continue
                 mid = str(rec.get("machineId", "component_mc_1"))
                 compiled_recipes.append(
                     {
+                        "formula_id": str(rec.get("id") or ""),
                         "output": out_name,
+                        "output_id": out_id,
                         "output_qty": out_qty,
                         "time_sec": max(1, int(rec.get("progressRound", 2) or 2)),
                         "machine": machine_names.get(mid, mid),
+                        "machine_id": mid,
                         "aliases": [out_id] if out_id != out_name else [],
                         "inputs": inputs_map,
+                        "input_ids": input_ids_map,
                     }
                 )
 
@@ -811,5 +841,5 @@ class EndfieldDataStore:
             "essence_zones": zones_out,
             "battle_tags": battle_tags_out,
             "gacha_pools": gacha_pools_out,
-            "recipes": {"recipes": compiled_recipes},
+            "recipes": {"machines": machines_meta, "recipes": compiled_recipes},
         }

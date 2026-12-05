@@ -26,6 +26,92 @@ def test_production_planner_multi_tier_and_power() -> None:
     assert raw_map["紫晶矿"] == 30.0
     assert raw_map["源石矿"] == 60.0
 
+    graph = plan["graph"]
+    layers = graph["layers"]
+    assert layers[-1] == ["初级源石电池"]
+    col_of = {name: c for c, col in enumerate(layers) for name in col}
+    for edge in graph["edges"]:
+        assert col_of[edge["from"]] < col_of[edge["to"]]
+
+
+def test_production_planner_prefers_synthesis_over_phase_transmuter(tmp_path: Path) -> None:
+    empty_recipes = tmp_path / "base.json"
+    empty_recipes.write_text('{"machines": {}, "raw_items": ["高密碳粉", "清水"], "recipes": []}', encoding="utf-8")
+    planner = ProductionPlanner(empty_recipes)
+    planner.merge_recipes(
+        {
+            "machines": {
+                "固气转化机": {"id": "transmuter_2", "power": 50, "icon_id": "item_port_phase_trans_2"},
+                "天有洪炉": {"id": "xiranite_oven_1", "power": 80, "icon_id": "item_port_xiranite_oven_1"},
+                "平衡炉": {"id": "magic_balancer_1", "power": 50, "icon_id": "item_port_magic_balancer_1"},
+            },
+            "recipes": [
+                {
+                    "formula_id": "liquid_transmuter_2_solid_xiranite",
+                    "output": "息壤",
+                    "output_qty": 1,
+                    "time_sec": 2,
+                    "machine": "固气转化机",
+                    "machine_id": "transmuter_2",
+                    "inputs": {"息壤气": 1},
+                },
+                {
+                    "formula_id": "xiranite_oven_1",
+                    "output": "息壤",
+                    "output_qty": 1,
+                    "time_sec": 2,
+                    "machine": "天有洪炉",
+                    "machine_id": "xiranite_oven_1",
+                    "inputs": {"高密碳粉": 2, "清水": 1},
+                },
+                {
+                    "formula_id": "liquid_transmuter_2_gas",
+                    "output": "息壤气",
+                    "output_qty": 1,
+                    "time_sec": 2,
+                    "machine": "固气转化机",
+                    "machine_id": "transmuter_2",
+                    "inputs": {"息壤": 1},
+                },
+                {
+                    "formula_id": "ming_1",
+                    "output": "明状息壤",
+                    "output_qty": 1,
+                    "time_sec": 10,
+                    "machine": "平衡炉",
+                    "machine_id": "magic_balancer_1",
+                    "inputs": {"息壤": 1},
+                },
+                {
+                    "formula_id": "hui_1",
+                    "output": "晦状息壤",
+                    "output_qty": 1,
+                    "time_sec": 10,
+                    "machine": "平衡炉",
+                    "machine_id": "magic_balancer_1",
+                    "inputs": {"息壤": 1},
+                },
+                {
+                    "formula_id": "heavy_1",
+                    "output": "重息壤",
+                    "output_qty": 2,
+                    "time_sec": 10,
+                    "machine": "平衡炉",
+                    "machine_id": "magic_balancer_1",
+                    "inputs": {"明状息壤": 5, "晦状息壤": 5},
+                },
+            ],
+        }
+    )
+
+    plan = planner.solve("重息壤", 12.0)
+    assert not any("循环截断" in line for line in plan["tree_lines"])
+    # Merged graph should keep 息壤 as a single shared node feeding 明状息壤 and 晦状息壤
+    xiranite_nodes = [n for n in plan["graph"]["nodes"] if n["item"] == "息壤"]
+    assert len(xiranite_nodes) == 1
+    assert xiranite_nodes[0]["machine"] == "天有洪炉"
+    assert abs(xiranite_nodes[0]["rate"] - 60.0) < 1e-6
+
 
 def test_production_planner_cycle_guard(tmp_path: Path) -> None:
     cycle_file = tmp_path / "cycle.json"

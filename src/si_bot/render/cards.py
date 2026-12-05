@@ -679,52 +679,542 @@ def render_market_card(trade_date: str, summary: list[dict[str, Any]]) -> bytes:
     return image_to_png_bytes(img)
 
 
-def render_production_card(target_item: str, target_rate: float, plan: dict[str, Any]) -> bytes:
-    """Render Endfield AIC factory production chain plan."""
-    width = 900
-    machines: list[dict[str, Any]] = plan.get("machines", [])
-    raw_inputs: list[dict[str, Any]] = plan.get("raw_inputs", [])
-    tree_lines: list[str] = plan.get("tree_lines", [])[:16]
+def _fmt_prod_rate(val: float) -> str:
+    if abs(val - round(val)) < 1e-3:
+        return str(int(round(val)))
+    return f"{val:.2f}".rstrip("0").rstrip(".")
 
-    list_rows = max(len(machines), len(raw_inputs), 1)
-    height = 240 + list_rows * 30 + max(len(tree_lines), 1) * 26 + 80
-    img, draw = create_canvas(width, height)
-    y = draw_header(draw, width, f"AIC 产线配平方案 // {target_item} ({target_rate:g}/min)")
 
-    total_power = plan.get("total_power", 0)
-    top_h = 46 + list_rows * 30
-    half_w = (width - 64) // 2
+def _truncate_px(
+    draw: ImageDraw.ImageDraw,
+    text: str,
+    font: Any,
+    max_width: int,
+) -> str:
+    if draw.textlength(text, font=font) <= max_width:
+        return text
+    out = ""
+    for ch in text:
+        if draw.textlength(out + ch + "...", font=font) > max_width:
+            break
+        out += ch
+    return (out + "...") if out else text[:1]
 
-    draw_panel(draw, (24, y, 24 + half_w, y + top_h), accent=YELLOW)
-    draw.text((40, y + 10), f"所需设备 (总功耗 {total_power} kW)", font=get_font(18), fill=YELLOW)
-    my = y + 40
-    for m in machines:
-        draw.text(
-            (40, my),
-            f"◆ {m['machine']} x{m['count']} ({m['exact']:.2f}台) [{m['item']}]",
-            font=get_font(15),
-            fill=TEXT,
+
+def _draw_icon_or_monogram(
+    img: Image.Image,
+    draw: ImageDraw.ImageDraw,
+    box: tuple[int, int, int, int],
+    icon_bytes: bytes | None,
+    label: str,
+    accent: tuple[int, int, int],
+    *,
+    bg: tuple[int, int, int] = (18, 22, 29),
+    font_size: int = 14,
+) -> None:
+    x0, y0, x1, y1 = box
+    draw.rectangle([(x0, y0), (x1, y1)], fill=bg, outline=BORDER, width=1)
+    if icon_bytes and _paste_contained_image(img, icon_bytes, (x0 + 2, y0 + 2, x1 - 2, y1 - 2)):
+        return
+    tag = (label.strip() or "?")[:2]
+    f = get_font(font_size)
+    draw.text(((x0 + x1) // 2, (y0 + y1) // 2), tag, font=f, fill=accent, anchor="mm")
+
+
+def _ensure_production_graph(
+    target_item: str,
+    target_rate: float,
+    plan: dict[str, Any],
+) -> dict[str, Any]:
+    existing = plan.get("graph")
+    if isinstance(existing, dict) and existing.get("nodes") and existing.get("layers"):
+        return existing
+
+    machines = list(plan.get("machines") or [])
+    raw_inputs = list(plan.get("raw_inputs") or [])
+    nodes: list[dict[str, Any]] = []
+    edges: list[dict[str, Any]] = []
+    layer0: list[str] = []
+    layer1: list[str] = []
+
+    target_machine = next((m for m in machines if m.get("item") == target_item), None)
+    for raw in raw_inputs:
+        r_name = str(raw.get("item") or "")
+        if not r_name or r_name == target_item:
+            continue
+        r_rate = float(raw.get("rate", 0.0) or 0.0)
+        nodes.append(
+            {
+                "item": r_name,
+                "rate": r_rate,
+                "kind": "raw",
+                "machine": "",
+                "exact": 0.0,
+                "count": 0,
+                "power": 0,
+                "has_cycle": False,
+            }
         )
-        my += 28
+        layer0.append(r_name)
+        edges.append({"from": r_name, "to": target_item, "rate": r_rate})
+
+    nodes.append(
+        {
+            "item": target_item,
+            "rate": float(target_rate),
+            "kind": "target",
+            "machine": str((target_machine or {}).get("machine") or ""),
+            "exact": float((target_machine or {}).get("exact") or 0.0),
+            "count": int((target_machine or {}).get("count") or 0),
+            "power": int((target_machine or {}).get("power") or 0),
+            "has_cycle": False,
+        }
+    )
+    layer1.append(target_item)
+    layers = [layer0, layer1] if layer0 else [layer1]
+    return {"nodes": nodes, "edges": edges, "layers": layers}
+
+
+def render_production_card(
+    target_item: str,
+    target_rate: float,
+    plan: dict[str, Any],
+    *,
+    item_icons: dict[str, bytes] | None = None,
+    machine_icons: dict[str, bytes] | None = None,
+) -> bytes:
+    """Render Endfield AIC factory visual flowchart, KPI metrics, and icon lists."""
+    item_icon_map = item_icons or {}
+    machine_icon_map = machine_icons or {}
+
+    machines: list[dict[str, Any]] = list(plan.get("machines") or [])
+    raw_inputs: list[dict[str, Any]] = list(plan.get("raw_inputs") or [])
+    total_power = int(plan.get("total_power", 0) or 0)
+    total_machine_count = sum(int(m.get("count", 0) or 0) for m in machines)
+
+    graph = _ensure_production_graph(target_item, target_rate, plan)
+    nodes_by_name: dict[str, dict[str, Any]] = {
+        str(n["item"]): n for n in (graph.get("nodes") or []) if n.get("item")
+    }
+    edges: list[dict[str, Any]] = [
+        e
+        for e in (graph.get("edges") or [])
+        if e.get("from") in nodes_by_name and e.get("to") in nodes_by_name
+    ]
+    layers: list[list[str]] = [
+        [name for name in col if name in nodes_by_name]
+        for col in (graph.get("layers") or [])
+        if any(name in nodes_by_name for name in col)
+    ]
+    if not layers and nodes_by_name:
+        layers = [list(nodes_by_name.keys())]
+
+    num_cols = max(1, len(layers))
+    max_rows = max((len(col) for col in layers), default=1)
+
+    in_edges: dict[str, list[dict[str, Any]]] = {}
+    out_edges: dict[str, list[dict[str, Any]]] = {}
+    col_of: dict[str, int] = {}
+    for c_idx, col in enumerate(layers):
+        for n_name in col:
+            col_of[n_name] = c_idx
+    for e in edges:
+        out_edges.setdefault(str(e["from"]), []).append(e)
+        in_edges.setdefault(str(e["to"]), []).append(e)
+
+    max_deg = max(
+        [len(in_edges.get(n, [])) for n in nodes_by_name]
+        + [len(out_edges.get(n, [])) for n in nodes_by_name]
+        + [1]
+    )
+
+    node_w = 216 if num_cols <= 4 else (198 if num_cols == 5 else 182)
+    node_h = max(106, 44 + max_deg * 18)
+    col_gap = 86 if num_cols <= 5 else 76
+    row_gap = 20
+
+    skip_edges = [e for e in edges if col_of.get(e["to"], 0) - col_of.get(e["from"], 0) > 1]
+    top_bus_pad = 16 + len(skip_edges) * 18 if skip_edges else 0
+
+    diag_pad_x = 24
+    diag_inner_w = num_cols * node_w + max(0, num_cols - 1) * col_gap + diag_pad_x * 2
+    width = max(1100, diag_inner_w + 48)
+    # Re-center diagram horizontally inside canvas panel
+    content_span_w = num_cols * node_w + max(0, num_cols - 1) * col_gap
+    diag_start_x = (width - content_span_w) // 2
+
+    diag_body_h = max(170, max_rows * node_h + max(0, max_rows - 1) * row_gap + 40 + top_bus_pad)
+    diag_panel_h = 54 + diag_body_h + 16
+
+    kpi_h = 74
+    row_h = 52
+    list_rows = max(len(machines), len(raw_inputs), 1)
+    bottom_h = 56 + list_rows * row_h + 14
+
+    header_h = 92
+    height = header_h + 16 + kpi_h + 16 + diag_panel_h + 16 + bottom_h + 54
+
+    img, draw = create_canvas(width, height)
+
+    # Custom header with target item icon & output pill
+    draw.rectangle([(0, 0), (width, header_h)], fill=PANEL)
+    draw.rectangle([(0, 0), (10, header_h)], fill=YELLOW)
+    draw.line([(0, header_h), (width, header_h)], fill=YELLOW, width=2)
+
+    target_icon = item_icon_map.get(target_item)
+    title_x = 28
+    if target_icon:
+        _draw_icon_or_monogram(
+            img,
+            draw,
+            (26, 19, 80, 73),
+            target_icon,
+            target_item,
+            YELLOW,
+            bg=(15, 18, 24),
+        )
+        draw.rectangle([(26, 19), (80, 73)], outline=YELLOW, width=1)
+        title_x = 96
+
+    draw.text((title_x, 15), "YUANYUANZHUANG // AIC 产线配平终端", font=get_font(14), fill=YELLOW)
+    draw.text((title_x, 40), f"合成工艺总览 · {target_item}", font=get_font(27), fill=TEXT)
+
+    # Top-right industrial stripes + rate badge
+    for idx in range(5):
+        sx0 = width - 40 - idx * 18
+        draw.polygon(
+            [(sx0, 14), (sx0 + 10, 14), (sx0 - 4, 30), (sx0 - 14, 30)],
+            fill=YELLOW if idx % 2 == 0 else BORDER,
+        )
+    rate_badge = f"目标产出  {_fmt_prod_rate(target_rate)} /min"
+    badge_font = get_font(15)
+    badge_w = int(draw.textlength(rate_badge, font=badge_font)) + 26
+    draw.rectangle([(width - 28 - badge_w, 44), (width - 28, 74)], fill=PANEL_ALT, outline=YELLOW, width=1)
+    draw.text(
+        (width - 28 - badge_w // 2, 59),
+        rate_badge,
+        font=badge_font,
+        fill=YELLOW,
+        anchor="mm",
+    )
+
+    y = header_h + 16
+
+    # Top 4 KPI summary cards
+    kpis = [
+        ("目标产量", f"{_fmt_prod_rate(target_rate)} /min", YELLOW),
+        ("设备总数", f"{total_machine_count} 台", ORANGE),
+        ("预估总功耗", f"{total_power} kW", CYAN),
+        ("基础输入", f"{len(raw_inputs)} 种", GREEN),
+    ]
+    kpi_gap = 14
+    kpi_w = (width - 48 - kpi_gap * 3) // 4
+    for idx, (k_label, k_val, k_color) in enumerate(kpis):
+        kx0 = 24 + idx * (kpi_w + kpi_gap)
+        draw_panel(draw, (kx0, y, kx0 + kpi_w, y + kpi_h), accent=k_color)
+        draw.text((kx0 + 18, y + 12), k_label, font=get_font(14), fill=MUTED)
+        draw.text((kx0 + 18, y + 36), k_val, font=get_font(23), fill=k_color)
+    y += kpi_h + 16
+
+    # Main visual flowchart / block diagram panel
+    has_cycle = any(bool(n.get("has_cycle")) or n.get("kind") == "cycle" for n in nodes_by_name.values())
+    draw_panel(draw, (24, y, width - 24, y + diag_panel_h), accent=GREEN)
+    draw.text((42, y + 14), "生产工艺流程图 // AIC 产线框图", font=get_font(18), fill=GREEN)
+
+    # Legend pills on flowchart header right
+    legend_items: list[tuple[str, tuple[int, int, int]]] = [
+        ("基础原料", CYAN),
+        ("中间加工", YELLOW),
+        ("目标产物", GREEN),
+    ]
+    if has_cycle:
+        legend_items.append(("循环截断", RED))
+    lx = width - 42
+    legend_font = get_font(12)
+    for l_text, l_col in reversed(legend_items):
+        lw = int(draw.textlength(l_text, font=legend_font)) + 26
+        lx0 = lx - lw
+        draw.rectangle([(lx0, y + 14), (lx, y + 36)], fill=PANEL_ALT, outline=BORDER, width=1)
+        draw.rectangle([(lx0 + 8, y + 20), (lx0 + 16, y + 30)], fill=l_col)
+        draw.text((lx0 + 21, y + 25), l_text, font=legend_font, fill=TEXT, anchor="lm")
+        lx = lx0 - 10
+
+    # Inner dark blueprint viewport
+    vp_x0, vp_y0 = 38, y + 48
+    vp_x1, vp_y1 = width - 38, y + diag_panel_h - 14
+    draw.rectangle([(vp_x0, vp_y0), (vp_x1, vp_y1)], fill=(15, 18, 24), outline=(36, 42, 52), width=1)
+    for gx in range(vp_x0 + 24, vp_x1, 32):
+        for gy in range(vp_y0 + 24, vp_y1, 32):
+            draw.point((gx, gy), fill=(36, 44, 56))
+
+    # Position every node box inside its column, vertically centered in viewport
+    node_boxes: dict[str, tuple[int, int, int, int]] = {}
+    avail_h = (vp_y1 - vp_y0) - top_bus_pad
+    for c_idx, col in enumerate(layers):
+        nx0 = diag_start_x + c_idx * (node_w + col_gap)
+        col_h = len(col) * node_h + max(0, len(col) - 1) * row_gap
+        start_ny = vp_y0 + top_bus_pad + max(16, (avail_h - col_h) // 2)
+        for r_idx, n_name in enumerate(col):
+            ny0 = start_ny + r_idx * (node_h + row_gap)
+            node_boxes[n_name] = (nx0, ny0, nx0 + node_w, ny0 + node_h)
+
+    # Sort edges consistently for clean vertical port distribution
+    row_rank: dict[str, int] = {
+        n_name: r_idx for col in layers for r_idx, n_name in enumerate(col)
+    }
+
+    def _port_offsets(count: int, height_px: int) -> list[int]:
+        if count <= 1:
+            return [height_px // 2]
+        usable = max(24, height_px - 32)
+        step = usable / (count - 1)
+        top = (height_px - usable) / 2
+        return [int(round(top + i * step)) for i in range(count)]
+
+    out_ports: dict[tuple[str, str], tuple[int, int]] = {}
+    for src_name, elist in out_edges.items():
+        if src_name not in node_boxes:
+            continue
+        x0, y0, x1, y1 = node_boxes[src_name]
+        ordered = sorted(elist, key=lambda e: row_rank.get(str(e["to"]), 0))
+        offsets = _port_offsets(len(ordered), y1 - y0)
+        for e, off in zip(ordered, offsets, strict=True):
+            out_ports[(src_name, str(e["to"]))] = (x1, y0 + off)
+
+    in_ports: dict[tuple[str, str], tuple[int, int]] = {}
+    for dst_name, elist in in_edges.items():
+        if dst_name not in node_boxes:
+            continue
+        x0, y0, x1, y1 = node_boxes[dst_name]
+        ordered = sorted(elist, key=lambda e: row_rank.get(str(e["from"]), 0))
+        offsets = _port_offsets(len(ordered), y1 - y0)
+        for e, off in zip(ordered, offsets, strict=True):
+            in_ports[(str(e["from"]), dst_name)] = (x0, y0 + off)
+
+    # Pass 1: Draw orthogonal pipes, arrowheads, and rate pills
+    pill_font = get_font(11)
+    edge_labels_to_draw: list[tuple[int, int, str, tuple[int, int, int]]] = []
+    skip_lane_idx = 0
+    adj_trunk_idx: dict[int, int] = {}
+
+    for e in edges:
+        src_name = str(e["from"])
+        dst_name = str(e["to"])
+        if src_name not in node_boxes or dst_name not in node_boxes:
+            continue
+        sx, sy = out_ports.get((src_name, dst_name), (node_boxes[src_name][2], (node_boxes[src_name][1] + node_boxes[src_name][3]) // 2))
+        dx, dy = in_ports.get((src_name, dst_name), (node_boxes[dst_name][0], (node_boxes[dst_name][1] + node_boxes[dst_name][3]) // 2))
+
+        src_kind = str(nodes_by_name[src_name].get("kind") or "crafted")
+        pipe_col = (
+            CYAN
+            if src_kind == "raw"
+            else (RED if src_kind == "cycle" or nodes_by_name[src_name].get("has_cycle") else YELLOW)
+        )
+        pipe_dim = tuple(max(40, int(c * 0.78)) for c in pipe_col)
+
+        c_src = col_of.get(src_name, 0)
+        c_dst = col_of.get(dst_name, 0)
+        if c_dst == c_src + 1:
+            t_idx = adj_trunk_idx.get(c_src, 0)
+            adj_trunk_idx[c_src] = t_idx + 1
+            trunk_x = sx + 14 + (t_idx % 4) * 5
+            pts = [(sx, sy), (trunk_x, sy), (trunk_x, dy), (dx - 8, dy)]
+            draw.line(pts, fill=pipe_dim, width=2)
+            pill_cx = dx - 32
+            pill_cy = dy
+        elif c_dst > c_src + 1:
+            lane_y = vp_y0 + 14 + skip_lane_idx * 18
+            skip_lane_idx += 1
+            tap_x1 = sx + 14 + (skip_lane_idx % 3) * 4
+            tap_x2 = dx - 52
+            pts = [(sx, sy), (tap_x1, sy), (tap_x1, lane_y), (tap_x2, lane_y), (tap_x2, dy), (dx - 8, dy)]
+            draw.line(pts, fill=pipe_dim, width=2)
+            pill_cx = dx - 30
+            pill_cy = dy
+        else:
+            # Backward / cycle feedback route via bottom
+            bus_y = vp_y1 - 12
+            pts = [(sx, sy), (sx + 12, sy), (sx + 12, bus_y), (dx - 14, bus_y), (dx - 14, dy), (dx - 8, dy)]
+            draw.line(pts, fill=RED, width=2)
+            pill_cx = dx - 30
+            pill_cy = dy
+
+        # Source port dot & destination arrowhead
+        draw.ellipse([(sx - 3, sy - 3), (sx + 3, sy + 3)], fill=pipe_col)
+        draw.polygon([(dx - 2, dy), (dx - 9, dy - 4), (dx - 9, dy + 4)], fill=pipe_col)
+
+        rate_txt = f"{_fmt_prod_rate(float(e.get('rate', 0.0) or 0.0))}/m"
+        edge_labels_to_draw.append((pill_cx, pill_cy, rate_txt, pipe_col))
+
+    # Draw edge flow pills after lines so text is crisp
+    for px, py, rate_txt, pcol in edge_labels_to_draw:
+        tw = int(draw.textlength(rate_txt, font=pill_font))
+        pw = tw + 10
+        rx0 = px - pw // 2
+        ry0 = py - 8
+        draw.rectangle([(rx0, ry0), (rx0 + pw, ry0 + 16)], fill=(20, 24, 32), outline=BORDER, width=1)
+        draw.text((px, py), rate_txt, font=pill_font, fill=pcol, anchor="mm")
+
+    # Pass 2: Draw framed node boxes with item + machine icons
+    for n_name, box in node_boxes.items():
+        node = nodes_by_name[n_name]
+        nx0, ny0, nx1, ny1 = box
+        kind = str(node.get("kind") or "crafted")
+        if kind == "target":
+            accent = GREEN
+        elif kind == "raw":
+            accent = CYAN
+        elif kind == "cycle" or node.get("has_cycle"):
+            accent = RED
+        else:
+            accent = YELLOW
+
+        draw.rectangle([(nx0, ny0), (nx1, ny1)], fill=PANEL, outline=(52, 60, 74), width=1)
+        draw.rectangle([(nx0, ny0), (nx0 + 4, ny1)], fill=accent)
+
+        # Item icon + name + rate
+        _draw_icon_or_monogram(
+            img,
+            draw,
+            (nx0 + 12, ny0 + 10, nx0 + 54, ny0 + 52),
+            item_icon_map.get(n_name),
+            n_name,
+            accent,
+            font_size=13,
+        )
+        title_font = get_font(15)
+        avail_text_w = (nx1 - nx0) - 68
+        disp_name = _truncate_px(draw, n_name, title_font, avail_text_w)
+        draw.text((nx0 + 62, ny0 + 11), disp_name, font=title_font, fill=TEXT)
+        rate_str = f"{_fmt_prod_rate(float(node.get('rate', 0.0) or 0.0))} /min"
+        draw.text((nx0 + 62, ny0 + 34), rate_str, font=get_font(13), fill=accent)
+
+        # Horizontal divider
+        div_y = ny0 + 61
+        draw.line([(nx0 + 10, div_y), (nx1 - 10, div_y)], fill=(40, 46, 58), width=1)
+
+        # Bottom strip: machine icon + count OR raw/cycle badge
+        m_name = str(node.get("machine") or "")
+        if m_name:
+            _draw_icon_or_monogram(
+                img,
+                draw,
+                (nx0 + 12, div_y + 7, nx0 + 38, div_y + 33),
+                machine_icon_map.get(m_name),
+                m_name,
+                YELLOW,
+                font_size=10,
+            )
+            exact_val = float(node.get("exact", 0.0) or 0.0)
+            count_val = int(node.get("count", 0) or 0)
+            cnt_txt = f"×{count_val}台"
+            cnt_font = get_font(12)
+            cw = int(draw.textlength(cnt_txt, font=cnt_font)) + 12
+            draw.rectangle(
+                [(nx1 - 10 - cw, div_y + 9), (nx1 - 10, div_y + 31)],
+                fill=PANEL_ALT,
+                outline=accent,
+                width=1,
+            )
+            draw.text((nx1 - 10 - cw // 2, div_y + 20), cnt_txt, font=cnt_font, fill=accent, anchor="mm")
+
+            m_max_w = (nx1 - 16 - cw) - (nx0 + 44)
+            m_label = (
+                f"{m_name} ({_fmt_prod_rate(exact_val)})"
+                if abs(exact_val - count_val) > 0.01 and exact_val > 0
+                else m_name
+            )
+            m_disp = _truncate_px(draw, m_label, get_font(12), max(40, m_max_w))
+            draw.text((nx0 + 44, div_y + 13), m_disp, font=get_font(12), fill=TEXT)
+        elif kind == "cycle" or node.get("has_cycle"):
+            draw.rectangle([(nx0 + 12, div_y + 9), (nx0 + 104, div_y + 31)], fill=(46, 22, 26), outline=RED, width=1)
+            draw.text((nx0 + 58, div_y + 20), "循环配方截断", font=get_font(12), fill=RED, anchor="mm")
+        else:
+            draw.rectangle([(nx0 + 12, div_y + 9), (nx0 + 114, div_y + 31)], fill=(18, 34, 46), outline=CYAN, width=1)
+            draw.text((nx0 + 63, div_y + 20), "基础原料输入", font=get_font(12), fill=CYAN, anchor="mm")
+
+    y += diag_panel_h + 16
+
+    # Bottom 2-column visual icon lists: Machines vs Raw Inputs
+    half_w = (width - 64) // 2
+    draw_panel(draw, (24, y, 24 + half_w, y + bottom_h), accent=YELLOW)
+    draw.text((42, y + 14), f"所需生产设备清单 · 总功耗 {total_power} kW", font=get_font(17), fill=YELLOW)
+
+    my = y + 50
+    if not machines:
+        draw.text((42, my + 10), "无需额外加工设备", font=get_font(15), fill=MUTED)
+    else:
+        for idx, m in enumerate(machines):
+            row_x0, row_x1 = 36, 12 + half_w
+            if idx % 2 == 1:
+                draw.rectangle([(row_x0, my), (row_x1, my + row_h - 4)], fill=PANEL_ALT)
+            m_name = str(m.get("machine") or "")
+            o_item = str(m.get("item") or "")
+            m_cnt = int(m.get("count", 0) or 0)
+            m_exact = float(m.get("exact", 0.0) or 0.0)
+            m_pwr = int(m.get("power", 0) or 0)
+
+            _draw_icon_or_monogram(
+                img,
+                draw,
+                (row_x0 + 6, my + 6, row_x0 + 42, my + 42),
+                machine_icon_map.get(m_name),
+                m_name,
+                YELLOW,
+                font_size=12,
+            )
+            draw.text((row_x0 + 52, my + 7), m_name, font=get_font(15), fill=TEXT)
+            m_sub = f"×{m_cnt} 台 (精确 {m_exact:.2f})"
+            draw.text((row_x0 + 52, my + 28), m_sub, font=get_font(12), fill=YELLOW)
+
+            # Right side: output item icon + name + power
+            pwr_txt = f"{m_pwr} kW"
+            draw.text((row_x1 - 10, my + 24), pwr_txt, font=get_font(14), fill=ORANGE, anchor="rm")
+            pwr_w = int(draw.textlength(pwr_txt, font=get_font(14)))
+            item_chip_right = row_x1 - 22 - pwr_w
+            out_disp = _truncate_px(draw, o_item, get_font(14), max(70, item_chip_right - (row_x0 + 215)))
+            out_w = int(draw.textlength(out_disp, font=get_font(14)))
+            draw.text((item_chip_right, my + 24), out_disp, font=get_font(14), fill=MUTED, anchor="rm")
+            _draw_icon_or_monogram(
+                img,
+                draw,
+                (item_chip_right - out_w - 30, my + 12, item_chip_right - out_w - 6, my + 36),
+                item_icon_map.get(o_item),
+                o_item,
+                GREEN,
+                font_size=10,
+            )
+            my += row_h
 
     rx0 = 40 + half_w
-    draw_panel(draw, (rx0, y, width - 24, y + top_h), accent=CYAN)
-    draw.text((rx0 + 16, y + 10), "原始矿产 / 基础输入 (/min)", font=get_font(18), fill=CYAN)
-    iy = y + 40
-    for raw in raw_inputs:
-        draw.text((rx0 + 16, iy), f"◆ {raw['item']}: {raw['rate']:.2f} /min", font=get_font(16), fill=TEXT)
-        iy += 28
+    draw_panel(draw, (rx0, y, width - 24, y + bottom_h), accent=CYAN)
+    draw.text((rx0 + 18, y + 14), "原始矿产 / 基础输入清单", font=get_font(17), fill=CYAN)
 
-    y += top_h + 16
-    tree_h = 48 + max(len(tree_lines), 1) * 26
-    draw_panel(draw, (24, y, width - 24, y + tree_h), accent=GREEN)
-    draw.text((40, y + 10), "生产链路树", font=get_font(18), fill=GREEN)
-    ty = y + 40
-    for line in tree_lines:
-        draw.text((40, ty), line[:64], font=get_font(15), fill=TEXT)
-        ty += 26
+    iy = y + 50
+    if not raw_inputs:
+        draw.text((rx0 + 18, iy + 10), "无额外基础原料输入", font=get_font(15), fill=MUTED)
+    else:
+        for idx, raw in enumerate(raw_inputs):
+            row_x0, row_x1 = rx0 + 12, width - 36
+            if idx % 2 == 1:
+                draw.rectangle([(row_x0, iy), (row_x1, iy + row_h - 4)], fill=PANEL_ALT)
+            r_name = str(raw.get("item") or "")
+            r_rate = float(raw.get("rate", 0.0) or 0.0)
+            _draw_icon_or_monogram(
+                img,
+                draw,
+                (row_x0 + 6, iy + 6, row_x0 + 42, iy + 42),
+                item_icon_map.get(r_name),
+                r_name,
+                CYAN,
+                font_size=12,
+            )
+            draw.text((row_x0 + 52, iy + 24), r_name, font=get_font(15), fill=TEXT, anchor="lm")
+            draw.text((row_x1 - 10, iy + 24), f"{r_rate:.2f} /min", font=get_font(16), fill=CYAN, anchor="rm")
+            iy += row_h
 
-    draw_footer(draw, width, height, "数据来源: data/recipes.json（可在 NAS 挂载目录自定义扩展）")
+    draw_footer(draw, width, height, "数据来源: EndfieldData + 华法琳Wiki | 用法: /合成查询 <物品> [目标速率/min]")
     return image_to_png_bytes(img)
 
 
