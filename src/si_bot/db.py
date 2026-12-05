@@ -318,7 +318,32 @@ class Database:
             ],
         )
         await self.conn.commit()
-        return self.conn.total_changes - before
+        inserted = self.conn.total_changes - before
+
+        backfill = [
+            (
+                str(r.get("pool_id", "")),
+                str(r.get("pool_name", "")),
+                user_openid,
+                str(r.get("pool_type", "special")),
+                str(r["seq_id"]),
+            )
+            for r in records
+            if r.get("pool_id") or r.get("pool_name")
+        ]
+        if backfill:
+            await self.conn.executemany(
+                """
+                UPDATE gacha_records
+                SET pool_id = CASE WHEN pool_id = '' THEN ? ELSE pool_id END,
+                    pool_name = CASE WHEN pool_name = '' THEN ? ELSE pool_name END
+                WHERE user_openid = ? AND pool_type = ? AND seq_id = ?
+                  AND (pool_id = '' OR pool_name = '')
+                """,
+                backfill,
+            )
+            await self.conn.commit()
+        return inserted
 
     async def get_gacha_records(
         self,

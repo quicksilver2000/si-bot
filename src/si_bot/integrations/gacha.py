@@ -55,6 +55,13 @@ POOL_MAX_PITY: dict[str, int] = {
     "E_WeaponGachaPoolType_Rerun": 40,
 }
 
+POOL_BIG_PITY: dict[str, int] = {
+    "E_CharacterGachaPoolType_Special": 120,
+    "E_CharacterGachaPoolType_Rerun": 120,
+    "E_WeaponGachaPoolType_Special": 80,
+    "E_WeaponGachaPoolType_Rerun": 80,
+}
+
 _POOL_FILTER_ALIASES: dict[str, tuple[str, tuple[str, ...] | None]] = {
     "": ("全卡池总览", None),
     "总览": ("全卡池总览", None),
@@ -168,6 +175,84 @@ class EndfieldGachaClient:
         self._session = session
         self._proxy_url = proxy_url
         self._direct_domains = direct_domains
+        self._pool_meta_cache: dict[str, dict[str, Any] | None] = {}
+
+    async def fetch_pool_metadata(
+        self,
+        pool_id: str,
+        *,
+        host: str = CN_GACHA_HOST,
+        server_id: str = "1",
+    ) -> dict[str, Any] | None:
+        """Fetch live banner name and UP 6-star list from `/api/content` with memory cache."""
+        pid = pool_id.strip()
+        if not pid:
+            return None
+        if pid in self._pool_meta_cache:
+            cached = self._pool_meta_cache[pid]
+            return dict(cached) if cached else None
+
+        url = f"{host.rstrip('/')}/api/content"
+        params = {"lang": "zh-cn", "pool_id": pid, "server_id": server_id}
+        try:
+            async with self._session.get(
+                url,
+                params=params,
+                proxy=proxy_for_url(url, self._proxy_url, self._direct_domains),
+                timeout=aiohttp.ClientTimeout(total=10),
+            ) as resp:
+                if resp.status >= 400:
+                    self._pool_meta_cache[pid] = None
+                    return None
+                data = await resp.json(content_type=None)
+        except Exception as exc:
+            logger.debug("Pool metadata fetch failed for %s: %s", pid, exc)
+            return None
+
+        if not isinstance(data, dict) or data.get("code") != 0:
+            self._pool_meta_cache[pid] = None
+            return None
+        pool = (data.get("data") or {}).get("pool")
+        if not isinstance(pool, dict):
+            self._pool_meta_cache[pid] = None
+            return None
+
+        pool_name = str(pool.get("pool_name") or "").strip()
+        up6_name = str(pool.get("up6_name") or "").strip()
+        pool_type_raw = str(pool.get("pool_type") or "")
+        all_items = [x for x in (pool.get("all") or []) if isinstance(x, dict)]
+
+        up_names: list[str] = []
+        if pool_type_raw == "extra":
+            for reward in pool.get("rotate_reward_item_list") or []:
+                nm = str(reward or "").strip()
+                if nm.endswith("的信物"):
+                    nm = nm[:-3].strip()
+                if nm and nm not in up_names:
+                    up_names.append(nm)
+        if not up_names and up6_name:
+            up_names.append(up6_name)
+
+        up_ids: list[str] = []
+        for nm in up_names:
+            found = next(
+                (x for x in all_items if str(x.get("name") or "") == nm and int(x.get("rarity", 0) or 0) == 6),
+                next((x for x in all_items if str(x.get("name") or "") == nm), None),
+            )
+            if found and found.get("id"):
+                uid = str(found["id"])
+                if uid not in up_ids:
+                    up_ids.append(uid)
+
+        meta = {
+            "id": pid,
+            "name": pool_name or pid,
+            "is_weapon": str(pool.get("pool_gacha_type") or "") == "weapon",
+            "up_ids": up_ids,
+            "up_names": up_names,
+        }
+        self._pool_meta_cache[pid] = meta
+        return dict(meta)
 
     async def fetch_pool_records(
         self,
@@ -608,8 +693,12 @@ def _record_sort_key(indexed_rec: tuple[int, dict[str, Any]]) -> tuple[int, int,
     return (ts_val, seq_val, idx)
 
 
-def analyze_pulls(records: list[dict[str, Any]]) -> dict[str, Any]:
-    """Compute per-pool pity (excluding free pulls), 6-star average, and luck rating."""
+def analyze_pulls(
+    records: list[dict[str, Any]],
+    *,
+    pool_meta: dict[str, dict[str, Any]] | None = None,
+) -> dict[str, Any]:
+    """Compute per-pool pity, 50/50 win-rate, 120/80 big-pity tags, and luck rating."""
     ordered = [rec for _, rec in sorted(enumerate(records), key=_record_sort_key)]
 
     total = len(ordered)
@@ -620,16 +709,31 @@ def analyze_pulls(records: list[dict[str, Any]]) -> dict[str, Any]:
     latest_key_by_type: dict[str, str] = {}
     per_pool: dict[str, dict[str, Any]] = {}
 
+    banner_paid_pulls: dict[tuple[str, str], int] = {}
+    banner_got_up: dict[tuple[str, str], bool] = {}
+    banner_lost_before_up: dict[tuple[str, str], bool] = {}
+    latest_banner_by_type: dict[str, tuple[str, str]] = {}
+
+    fifty_fifty_wins = 0
+    fifty_fifty_total = 0
+
     paid_six_count = 0
     paid_six_cost_sum = 0
 
     for rec in ordered:
         pool_type = str(rec.get("pool_type", "E_CharacterGachaPoolType_Special"))
         pool_id = str(rec.get("pool_id") or "").strip()
-        pool_name = str(rec.get("pool_name") or "").strip()
+        raw_pool_name = str(rec.get("pool_name") or "").strip()
+        meta = (pool_meta or {}).get(pool_id) if pool_id else None
+        banner_name = raw_pool_name or str((meta or {}).get("name") or "").strip()
+        if banner_name == pool_id and raw_pool_name:
+            banner_name = raw_pool_name
+
         wpn = is_weapon_pool(pool_type)
         pity_key = f"{pool_type}:{pool_id}" if (wpn and pool_id) else pool_type
         latest_key_by_type[pool_type] = pity_key
+        if pool_id:
+            latest_banner_by_type[pool_type] = (pool_id, banner_name or pool_id)
 
         ps = per_pool.setdefault(
             pool_type,
@@ -656,6 +760,9 @@ def analyze_pulls(records: list[dict[str, Any]]) -> dict[str, Any]:
             paid_total += 1
             ps["paid_total"] += 1
             pity_by_key[pity_key] = pity_by_key.get(pity_key, 0) + 1
+            if pool_id:
+                b_key = (pool_type, pool_id)
+                banner_paid_pulls[b_key] = banner_paid_pulls.get(b_key, 0) + 1
 
         rarity = int(rec.get("rarity", 0) or 0)
         if rarity >= 6:
@@ -669,15 +776,55 @@ def analyze_pulls(records: list[dict[str, Any]]) -> dict[str, Any]:
                 paid_six_cost_sum += cost
                 ps["paid_six_count"] += 1
                 ps["six_cost_sum"] += cost
+
+            char_id = str(rec.get("char_id") or "")
+            char_name = str(rec.get("char_name") or "未知")
+            big_pity_max = POOL_BIG_PITY.get(pool_type, 0)
+            b_key = (pool_type, pool_id)
+            banner_pull_num = banner_paid_pulls.get(b_key, 0) if pool_id else 0
+
+            up_ids = {str(x) for x in ((meta or {}).get("up_ids") or []) if x}
+            up_names = {str(x) for x in ((meta or {}).get("up_names") or []) if x}
+            is_up: bool | None = None
+            pity_tag = ""
+            if big_pity_max > 0 and (up_ids or up_names):
+                matched_up = (bool(char_id) and char_id in up_ids) or (
+                    bool(char_name) and char_name in up_names
+                )
+                is_up = matched_up
+                if not matched_up:
+                    pity_tag = "歪"
+                    if not banner_got_up.get(b_key, False):
+                        banner_lost_before_up[b_key] = True
+                        fifty_fifty_total += 1
+                else:
+                    if not banner_got_up.get(b_key, False):
+                        banner_got_up[b_key] = True
+                        if big_pity_max > 0 and not is_free and banner_pull_num >= big_pity_max:
+                            pity_tag = "大保底"
+                        elif banner_lost_before_up.get(b_key, False):
+                            pity_tag = "UP"
+                        else:
+                            pity_tag = "不歪"
+                            fifty_fifty_total += 1
+                            fifty_fifty_wins += 1
+                    else:
+                        pity_tag = "UP"
+
             six_stars.append(
                 {
-                    "char_id": str(rec.get("char_id") or ""),
-                    "char_name": str(rec.get("char_name") or "未知"),
+                    "char_id": char_id,
+                    "char_name": char_name,
                     "cost": cost,
                     "is_free": is_free,
                     "pool_type": pool_type,
                     "pool_label": POOL_TYPES.get(pool_type, pool_type),
-                    "pool_name": pool_name,
+                    "pool_id": pool_id,
+                    "pool_name": banner_name,
+                    "banner_pull": banner_pull_num,
+                    "big_pity_max": big_pity_max,
+                    "is_up": is_up,
+                    "pity_tag": pity_tag,
                     "max_pity": POOL_MAX_PITY.get(pool_type, 80),
                     "is_weapon": wpn,
                 }
@@ -693,23 +840,31 @@ def analyze_pulls(records: list[dict[str, Any]]) -> dict[str, Any]:
             continue
         p_six = ps["paid_six_count"]
         cur_key = latest_key_by_type.get(pt, pt)
+        big_max = POOL_BIG_PITY.get(pt, 0)
+        latest_pid, latest_bname = latest_banner_by_type.get(pt, ("", ""))
+        b_key = (pt, latest_pid)
         pool_summaries.append(
             {
                 "pool_type": pt,
                 "pool_label": ps["pool_label"],
                 "is_weapon": ps["is_weapon"],
                 "max_pity": ps["max_pity"],
+                "big_pity_max": big_max,
                 "total": ps["total"],
                 "paid_total": ps["paid_total"],
                 "free_count": ps["free_count"],
                 "six_count": ps["six_count"],
                 "avg_six": (ps["six_cost_sum"] / p_six) if p_six else 0.0,
                 "current_pity": pity_by_key.get(cur_key, 0),
+                "latest_banner_name": latest_bname,
+                "latest_banner_pulls": banner_paid_pulls.get(b_key, 0) if latest_pid else 0,
+                "latest_banner_got_up": banner_got_up.get(b_key, False) if latest_pid else False,
             }
         )
 
     six_count = len(six_stars)
     avg_six = (paid_six_cost_sum / paid_six_count) if paid_six_count else 0.0
+    win_rate = (fifty_fifty_wins / fifty_fifty_total * 100.0) if fifty_fifty_total else None
 
     if len(pool_summaries) == 1:
         current_pity = int(pool_summaries[0]["current_pity"])
@@ -757,6 +912,9 @@ def analyze_pulls(records: list[dict[str, Any]]) -> dict[str, Any]:
         "avg_six": avg_six,
         "current_pity": current_pity,
         "max_pity": max_pity,
+        "win_rate": win_rate,
+        "win_count": fifty_fifty_wins,
+        "win_total": fifty_fifty_total,
         "luck_label": luck_label,
         "six_stars": six_stars,
         "pool_summaries": pool_summaries,

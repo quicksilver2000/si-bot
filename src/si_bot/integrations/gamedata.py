@@ -201,6 +201,10 @@ class EndfieldDataStore:
                 zname = str(z.get("name") or "")
                 if _is_placeholder_zone_name(zname, zid):
                     return True
+        if self.version == "endfield-data-synced" and not (
+            isinstance(self.data.get("gacha_pools"), dict) and self.data.get("gacha_pools")
+        ):
+            return True
         return False
 
     # === Fuzzy Lookups ===
@@ -262,6 +266,11 @@ class EndfieldDataStore:
         """Return resolved combat battle tag ID -> Chinese name mapping."""
         raw = self.data.get("battle_tags")
         return {str(k): str(v) for k, v in raw.items() if v} if isinstance(raw, dict) else {}
+
+    def get_gacha_pools(self) -> dict[str, dict[str, Any]]:
+        """Return compiled gacha pool metadata keyed by `pool_id`."""
+        raw = self.data.get("gacha_pools")
+        return {str(k): dict(v) for k, v in raw.items() if isinstance(v, dict)} if isinstance(raw, dict) else {}
 
     def find_weapon_essence_spots(
         self,
@@ -432,6 +441,8 @@ class EndfieldDataStore:
             craft_tbl,
             building_tbl,
             battle_tag_tbl,
+            gacha_char_pool_tbl,
+            gacha_weapon_pool_tbl,
         ) = await asyncio.gather(
             self._fetch_table(session, api_base, "I18nTextTable_CN.json", sem=sem),
             self._fetch_table(session, api_base, "CharacterTable.json", required=True, sem=sem),
@@ -449,6 +460,8 @@ class EndfieldDataStore:
             self._fetch_table(session, api_base, "FactoryMachineCraftTable.json", sem=sem),
             self._fetch_table(session, api_base, "FactoryBuildingTable.json", sem=sem),
             self._fetch_table(session, api_base, "CharBattleTagTable.json", sem=sem),
+            self._fetch_table(session, api_base, "GachaCharPoolTable.json", sem=sem),
+            self._fetch_table(session, api_base, "GachaWeaponPoolTable.json", sem=sem),
         )
         i18n: dict[str, str] = (
             {str(k): str(v) for k, v in i18n_raw.items()}
@@ -473,6 +486,8 @@ class EndfieldDataStore:
             energy_point_tbl=energy_point_tbl,
             level_desc_tbl=level_desc_tbl,
             domain_tbl=domain_tbl,
+            gacha_char_pool_tbl=gacha_char_pool_tbl,
+            gacha_weapon_pool_tbl=gacha_weapon_pool_tbl,
         )
         # Preserve seed calendar events if compiled doesn't include any
         if not compiled.get("calendar_events"):
@@ -505,6 +520,8 @@ class EndfieldDataStore:
         energy_point_tbl: dict[str, Any] | None = None,
         level_desc_tbl: dict[str, Any] | None = None,
         domain_tbl: dict[str, Any] | None = None,
+        gacha_char_pool_tbl: dict[str, Any] | None = None,
+        gacha_weapon_pool_tbl: dict[str, Any] | None = None,
     ) -> dict[str, Any]:
         """Normalize raw EndfieldData TableCfg dicts into a compact queryable index."""
         # Reverse map weapon_id -> gem_tag_key
@@ -744,6 +761,46 @@ class EndfieldDataStore:
                 if resolved:
                     battle_tags_out[str(tid)] = resolved
 
+        gacha_pools_out: dict[str, dict[str, Any]] = {}
+        if isinstance(gacha_char_pool_tbl, dict):
+            for pid, row in gacha_char_pool_tbl.items():
+                if not isinstance(row, dict):
+                    continue
+                up_ids = [str(x) for x in (row.get("upCharIds") or []) if x]
+                up_names = [
+                    str((operators_out.get(cid) or {}).get("name") or "")
+                    for cid in up_ids
+                    if (operators_out.get(cid) or {}).get("name")
+                ]
+                gacha_pools_out[str(pid)] = {
+                    "id": str(pid),
+                    "name": _resolve_i18n(row.get("name"), i18n, str(pid)),
+                    "is_weapon": False,
+                    "up_ids": up_ids,
+                    "up_names": up_names,
+                }
+        if isinstance(gacha_weapon_pool_tbl, dict):
+            for pid, row in gacha_weapon_pool_tbl.items():
+                if not isinstance(row, dict):
+                    continue
+                up_ids = [str(x) for x in (row.get("upWeaponIds") or []) if x]
+                up_names = [
+                    str(
+                        (weapons_out.get(wid) or {}).get("name")
+                        or item_name_by_id.get(wid)
+                        or ""
+                    )
+                    for wid in up_ids
+                    if (weapons_out.get(wid) or {}).get("name") or item_name_by_id.get(wid)
+                ]
+                gacha_pools_out[str(pid)] = {
+                    "id": str(pid),
+                    "name": _resolve_i18n(row.get("name"), i18n, str(pid)),
+                    "is_weapon": True,
+                    "up_ids": up_ids,
+                    "up_names": up_names,
+                }
+
         return {
             "version": "endfield-data-synced",
             "operators": operators_out,
@@ -753,5 +810,6 @@ class EndfieldDataStore:
             "gems": gems_out,
             "essence_zones": zones_out,
             "battle_tags": battle_tags_out,
+            "gacha_pools": gacha_pools_out,
             "recipes": {"recipes": compiled_recipes},
         }

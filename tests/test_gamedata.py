@@ -374,3 +374,48 @@ def test_dynamic_table_overrides_known_zone_name_when_renamed_and_needs_sync(tmp
     old_ts = time.time() - 25 * 3600
     os.utime(store.cache_file, (old_ts, old_ts))
     assert store.needs_sync(max_age_hours=24) is True
+
+
+def test_compile_tables_builds_gacha_pool_up_metadata(tmp_path: Path) -> None:
+    store = EndfieldDataStore(tmp_path / "cache")
+    compiled = store.compile_tables(
+        i18n={"1": "莱万汀", "2": "熔铸", "3": "熔火灼痕", "4": "炽焰铸造"},
+        char_tbl={"chr_0005_laevatain": {"name": {"id": 1, "text": ""}}},
+        wpn_tbl={"wpn_sword_0023": {"weaponName": {"id": 2, "text": ""}}},
+        equip_tbl={},
+        suit_tbl={},
+        item_tbl={},
+        gem_tbl={},
+        gem_tag_id_tbl={},
+        gem_wpn_tbl={},
+        energy_tbl={},
+        craft_tbl={},
+        building_tbl={},
+        gacha_char_pool_tbl={
+            "special_1_0_1": {
+                "name": {"id": 3, "text": ""},
+                "upCharIds": ["chr_0005_laevatain"],
+            }
+        },
+        gacha_weapon_pool_tbl={
+            "weponbox_1_0_1": {
+                "name": {"id": 4, "text": ""},
+                "upWeaponIds": ["wpn_sword_0023"],
+            }
+        },
+    )
+    pools = compiled["gacha_pools"]
+    assert pools["special_1_0_1"] == {
+        "id": "special_1_0_1",
+        "name": "熔火灼痕",
+        "is_weapon": False,
+        "up_ids": ["chr_0005_laevatain"],
+        "up_names": ["莱万汀"],
+    }
+    assert pools["weponbox_1_0_1"] == {
+        "id": "weponbox_1_0_1",
+        "name": "炽焰铸造",
+        "is_weapon": True,
+        "up_ids": ["wpn_sword_0023"],
+        "up_names": ["熔铸"],
+    }

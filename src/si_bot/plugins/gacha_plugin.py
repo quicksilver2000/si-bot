@@ -36,6 +36,43 @@ _PENDING_SCAN_STATUSES = frozenset({0, 1, 100, 101})
 _QR_KEYWORDS = frozenset({"扫码", "qr", "scan", "重新扫码", "重扫"})
 
 
+async def _build_pool_meta(
+    ctx: CommandContext,
+    rows: list[dict[str, Any]],
+) -> dict[str, dict[str, Any]]:
+    """Combine synced EndfieldData gacha pool metadata with live `/api/content` fallback."""
+    gamedata = ctx.services.get("gamedata")
+    meta: dict[str, dict[str, Any]] = (
+        dict(gamedata.get_gacha_pools()) if gamedata is not None else {}
+    )
+    gacha_client: EndfieldGachaClient | None = ctx.services.get("gacha")  # type: ignore[assignment]
+    if gacha_client is None or not hasattr(gacha_client, "fetch_pool_metadata"):
+        return meta
+
+    missing_pids: list[str] = []
+    seen_missing: set[str] = set()
+    for row in rows:
+        pid = str(row.get("pool_id") or "").strip()
+        if not pid or pid in seen_missing:
+            continue
+        existing = meta.get(pid)
+        if not existing or not (existing.get("up_ids") or existing.get("up_names")):
+            seen_missing.add(pid)
+            missing_pids.append(pid)
+
+    if missing_pids:
+        sem = asyncio.Semaphore(4)
+
+        async def _fetch_one(pid: str) -> tuple[str, dict[str, Any] | None]:
+            async with sem:
+                return pid, await gacha_client.fetch_pool_metadata(pid)
+
+        for pid, fetched in await asyncio.gather(*(_fetch_one(p) for p in missing_pids[:6])):
+            if fetched:
+                meta[pid] = fetched
+    return meta
+
+
 async def _fetch_gacha_icons(
     ctx: CommandContext,
     six_stars: list[dict[str, Any]],
@@ -92,7 +129,8 @@ async def _save_and_reply_gacha(
         records,
     )
     all_rows = await ctx.db.get_gacha_records(ctx.event.user_openid)
-    stats = analyze_pulls(all_rows)
+    pool_meta = await _build_pool_meta(ctx, all_rows)
+    stats = analyze_pulls(all_rows, pool_meta=pool_meta)
     acct = await ctx.db.get_skland_account(ctx.event.user_openid)
     nickname = (acct["nickname"] if acct else "") or nickname_hint or ctx.event.user_openid[:8]
     icons = await _fetch_gacha_icons(ctx, stats.get("six_stars") or [])
@@ -299,7 +337,8 @@ def register_gacha_plugin(router: BotRouter) -> None:
                 )
             return
 
-        stats = analyze_pulls(rows)
+        pool_meta = await _build_pool_meta(ctx, rows)
+        stats = analyze_pulls(rows, pool_meta=pool_meta)
         acct = await ctx.db.get_skland_account(ctx.event.user_openid)
         nickname = (acct["nickname"] if acct else "") or ctx.event.user_openid[:8]
         icons = await _fetch_gacha_icons(ctx, stats.get("six_stars") or [])

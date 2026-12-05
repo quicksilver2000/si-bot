@@ -627,3 +627,135 @@ async def test_weapon_pool_sync_filter_command_and_icons(tmp_path: Path) -> None
         assert "未识别的卡池名称" in api.send_text.await_args.args[2]
     finally:
         await db.close()
+
+
+async def test_banner_phase_win_loss_big_pity_and_db_backfill(tmp_path: Path) -> None:
+    pool_type = "E_CharacterGachaPoolType_Special"
+    pool_meta = {
+        "special_1_0_1": {
+            "id": "special_1_0_1",
+            "name": "熔火灼痕",
+            "up_ids": ["chr_0005_laevatain"],
+            "up_names": ["莱万汀"],
+        },
+        "special_1_0_2": {
+            "id": "special_1_0_2",
+            "name": "冰锋凛冽",
+            "up_ids": ["chr_0009_yvonne"],
+            "up_names": ["伊冯"],
+        },
+    }
+
+    # Build pulls across 2 banners:
+    # Banner 1: 55th pull hits UP -> "不歪"
+    # Banner 2: 70th pull loses 50/50 -> "歪"; 120th pull (50 pity cost) hits 120 guarantee -> "大保底"
+    pulls: list[dict[str, Any]] = []
+    for i in range(1, 55):
+        pulls.append(
+            {
+                "pool_type": pool_type,
+                "pool_id": "special_1_0_1",
+                "pool_name": "熔火灼痕",
+                "seq_id": str(i),
+                "char_id": "c_4",
+                "char_name": "佩丽卡",
+                "rarity": 4,
+                "pulled_at": str(1000 + i),
+            }
+        )
+    pulls.append(
+        {
+            "pool_type": pool_type,
+            "pool_id": "special_1_0_1",
+            "pool_name": "熔火灼痕",
+            "seq_id": "55",
+            "char_id": "chr_0005_laevatain",
+            "char_name": "莱万汀",
+            "rarity": 6,
+            "pulled_at": "1055",
+        }
+    )
+    for i in range(56, 125):
+        pulls.append(
+            {
+                "pool_type": pool_type,
+                "pool_id": "special_1_0_2",
+                "pool_name": "冰锋凛冽",
+                "seq_id": str(i),
+                "char_id": "c_4",
+                "char_name": "陈千语",
+                "rarity": 4,
+                "pulled_at": str(2000 + i),
+            }
+        )
+    pulls.append(
+        {
+            "pool_type": pool_type,
+            "pool_id": "special_1_0_2",
+            "pool_name": "冰锋凛冽",
+            "seq_id": "125",
+            "char_id": "chr_0008_ember",
+            "char_name": "余烬",
+            "rarity": 6,
+            "pulled_at": "2125",
+        }
+    )
+    for i in range(126, 175):
+        pulls.append(
+            {
+                "pool_type": pool_type,
+                "pool_id": "special_1_0_2",
+                "pool_name": "冰锋凛冽",
+                "seq_id": str(i),
+                "char_id": "c_4",
+                "char_name": "陈千语",
+                "rarity": 4,
+                "pulled_at": str(2000 + i),
+            }
+        )
+    pulls.append(
+        {
+            "pool_type": pool_type,
+            "pool_id": "special_1_0_2",
+            "pool_name": "冰锋凛冽",
+            "seq_id": "175",
+            "char_id": "chr_0009_yvonne",
+            "char_name": "伊冯",
+            "rarity": 6,
+            "pulled_at": "2175",
+        }
+    )
+
+    stats = analyze_pulls(pulls, pool_meta=pool_meta)
+    assert stats["win_count"] == 1
+    assert stats["win_total"] == 2
+    assert stats["win_rate"] == 50.0
+
+    six = stats["six_stars"]
+    assert [(s["char_name"], s["pity_tag"], s["pool_name"], s["banner_pull"], s["cost"]) for s in six] == [
+        ("莱万汀", "不歪", "熔火灼痕", 55, 55),
+        ("余烬", "歪", "冰锋凛冽", 70, 70),
+        ("伊冯", "大保底", "冰锋凛冽", 120, 50),
+    ]
+    summary = stats["pool_summaries"][0]
+    assert summary["latest_banner_name"] == "冰锋凛冽"
+    assert summary["latest_banner_pulls"] == 120
+    assert summary["latest_banner_got_up"] is True
+
+    # Test DB backfill on previously stored row missing pool_id/pool_name
+    db = Database(tmp_path / "backfill.db")
+    await db.connect()
+    try:
+        old_rec = [{**pulls[54], "pool_id": "", "pool_name": ""}]
+        ins1 = await db.insert_gacha_records("U1", "G1", old_rec)
+        assert ins1 == 1
+        assert (await db.get_gacha_records("U1"))[0]["pool_name"] == ""
+
+        # Re-inserting with pool_id/pool_name returns inserted==0 AND backfills columns!
+        ins2 = await db.insert_gacha_records("U1", "G1", [pulls[54]])
+        assert ins2 == 0
+        updated = (await db.get_gacha_records("U1"))[0]
+        assert updated["pool_id"] == "special_1_0_1"
+        assert updated["pool_name"] == "熔火灼痕"
+    finally:
+        await db.close()

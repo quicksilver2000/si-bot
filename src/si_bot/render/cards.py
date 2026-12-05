@@ -386,13 +386,17 @@ def render_gacha_card(
     shown_six = reversed_six if show_all else reversed_six[:20]
     pool_summaries: list[dict[str, Any]] = list(stats.get("pool_summaries") or [])
 
+    has_banner_line = any(
+        bool(ps.get("latest_banner_name")) and int(ps.get("big_pity_max", 0) or 0) > 0
+        for ps in pool_summaries
+    )
     pool_rows = (len(pool_summaries) + 1) // 2 if pool_summaries else 0
-    pool_card_h = 80
+    pool_card_h = 98 if has_banner_line else 80
     pool_gap = 10
     pool_panel_h = (52 + pool_rows * (pool_card_h + pool_gap) + 6) if pool_summaries else 0
     pool_panel_gap = 16 if pool_summaries else 0
 
-    six_row_h = 58
+    six_row_h = 60
     six_box_h = max(136, 56 + len(shown_six) * six_row_h + 10)
     height = max(460, 148 + 96 + pool_panel_h + pool_panel_gap + six_box_h + 62)
 
@@ -416,16 +420,24 @@ def render_gacha_card(
     avg_six = float(stats.get("avg_six", 0.0) or 0.0)
     pity = int(stats.get("current_pity", 0) or 0)
     max_pity = int(stats.get("max_pity", 80) or 80)
+    win_rate = stats.get("win_rate")
+    win_count = int(stats.get("win_count", 0) or 0)
+    win_total = int(stats.get("win_total", 0) or 0)
     rank_label = str(stats.get("luck_label", "平稳"))
     eval_color = GREEN if rank_label in {"欧皇降临", "小欧"} else (YELLOW if rank_label in {"平稳", "蓄力中"} else RED)
 
+    eval_sub = (
+        f"不歪率 {float(win_rate):.0f}% ({win_count}/{win_total})"
+        if win_total > 0 and win_rate is not None
+        else scope_txt[:10]
+    )
     six_rate = (six_count / total * 100.0) if total else 0.0
     metrics = [
         ("总寻访数", f"{total} 抽", f"含免费 {free_count} 抽" if free_count else "全部计数", TEXT),
         ("六星总数", f"{six_count} 金", f"综合率 {six_rate:.2f}%" if total else "-", ORANGE),
         ("平均出金", f"{avg_six:.1f} 抽" if avg_six > 0 else "-", "仅统计计保底抽", YELLOW),
         ("当前垫抽", f"{pity}/{max_pity}", "距小保底水位", CYAN),
-        ("综合评价", rank_label, scope_txt[:10], eval_color),
+        ("综合评价", rank_label, eval_sub, eval_color),
     ]
     card_w = (width - 48 - 4 * 12) // 5
     for idx, (label, val, sub, color) in enumerate(metrics):
@@ -433,7 +445,7 @@ def render_gacha_card(
         draw_panel(draw, (x0, y, x0 + card_w, y + 92), accent=color)
         draw.text((x0 + 14, y + 10), label, font=get_font(13), fill=MUTED)
         draw.text((x0 + 14, y + 32), val[:11], font=get_font(21), fill=color)
-        draw.text((x0 + 14, y + 66), sub[:14], font=get_font(12), fill=MUTED)
+        draw.text((x0 + 14, y + 66), sub[:16], font=get_font(12), fill=MUTED)
     y += 108
 
     # Pool breakdown grid
@@ -472,11 +484,24 @@ def render_gacha_card(
             avg_txt = f"均 {p_avg:.1f} 抽" if p_avg > 0 else "暂未出金"
             draw.text((px0 + sub_w - 14, py0 + 11), avg_txt, font=get_font(14), fill=accent, anchor="rt")
 
-            bar_y0 = py0 + 46
+            bar_y0 = py0 + 42
             draw.text((px0 + 14, bar_y0 - 2), f"已垫 {p_cur}/{p_max}", font=get_font(13), fill=CYAN)
             p_ratio = min(p_cur / p_max, 1.0)
             p_bar_color = GREEN if p_ratio <= 0.5 else (YELLOW if p_ratio <= 0.8 else RED)
-            draw_progress_bar(draw, (px0 + 126, bar_y0, px0 + sub_w - 14, bar_y0 + 16), p_ratio, bar_color=p_bar_color)
+            draw_progress_bar(draw, (px0 + 126, bar_y0, px0 + sub_w - 14, bar_y0 + 15), p_ratio, bar_color=p_bar_color)
+
+            b_name = str(ps.get("latest_banner_name") or "").strip()
+            big_max = int(ps.get("big_pity_max", 0) or 0)
+            if has_banner_line and b_name and big_max > 0:
+                b_pulls = int(ps.get("latest_banner_pulls", 0) or 0)
+                if ps.get("latest_banner_got_up"):
+                    b_line = f"当期「{b_name}」已出UP · 本期 {b_pulls} 抽"
+                    b_color = GREEN
+                else:
+                    b_line = f"当期「{b_name}」大保底进度 {b_pulls}/{big_max}"
+                    b_color = YELLOW if b_pulls / big_max >= 0.75 else MUTED
+                b_disp = wrap_text_px(draw, b_line, get_font(12), sub_w - 28)[0]
+                draw.text((px0 + 14, py0 + 68), b_disp, font=get_font(12), fill=b_color)
 
         y += pool_panel_h + pool_panel_gap
 
@@ -503,10 +528,13 @@ def render_gacha_card(
             cost = int(item.get("cost", 0) or 0)
             is_free = bool(item.get("is_free", False))
             is_wpn = bool(item.get("is_weapon", False))
+            pity_tag = str(item.get("pity_tag") or "").strip()
+            banner_pull = int(item.get("banner_pull", 0) or 0)
+            big_pity_max = int(item.get("big_pity_max", 0) or 0)
             item_max = max(1, int(item.get("max_pity", 80) or 80))
 
             # Left 46x46 icon slot
-            ix0, iy0 = 40, ry + 4
+            ix0, iy0 = 40, ry + 5
             ix1, iy1 = ix0 + 46, iy0 + 46
             frame_color = PURPLE if is_wpn else ORANGE
             draw.rectangle([(ix0, iy0), (ix1, iy1)], fill=PANEL, outline=frame_color, width=1)
@@ -537,33 +565,48 @@ def render_gacha_card(
                     anchor="mm",
                 )
 
-            # Title + badges
-            name_disp = wrap_text_px(draw, name, get_font(17), 230)[0]
+            # Title + outcome/pool pills
+            name_disp = wrap_text_px(draw, name, get_font(17), 210)[0]
             draw.text((98, ry + 6), name_disp, font=get_font(17), fill=TEXT)
             nb = draw.textbbox((98, ry + 6), name_disp, font=get_font(17))
             bx = nb[2] + 8
+            font_tag = get_font(11)
+            pills: list[tuple[str, tuple[int, int, int]]] = []
+            if pity_tag:
+                if pity_tag == "不歪":
+                    pills.append((pity_tag, GREEN))
+                elif pity_tag == "歪":
+                    pills.append((pity_tag, RED))
+                elif pity_tag == "大保底":
+                    pills.append((pity_tag, ORANGE))
+                else:
+                    pills.append((pity_tag, YELLOW))
             if is_wpn:
-                draw.rectangle([(bx, ry + 8), (bx + 40, ry + 25)], fill=PANEL, outline=PURPLE, width=1)
-                draw.text((bx + 20, ry + 16), "武器", font=get_font(11), fill=PURPLE, anchor="mm")
-                bx += 46
+                pills.append(("武器", PURPLE))
             if is_free:
-                draw.rectangle([(bx, ry + 8), (bx + 40, ry + 25)], fill=PANEL, outline=CYAN, width=1)
-                draw.text((bx + 20, ry + 16), "免费", font=get_font(11), fill=CYAN, anchor="mm")
+                pills.append(("免费", CYAN))
+            for t_txt, t_color in pills:
+                tb = draw.textbbox((0, 0), t_txt, font=font_tag)
+                pw = (tb[2] - tb[0]) + 14
+                if bx + pw <= 448:
+                    draw.rectangle([(bx, ry + 8), (bx + pw, ry + 26)], fill=PANEL, outline=t_color, width=1)
+                    draw.text((bx + pw // 2, ry + 17), t_txt, font=font_tag, fill=t_color, anchor="mm")
+                    bx += pw + 6
 
-            sub_pool = pool
-            if p_name and p_name != pool:
-                sub_pool = f"{pool} · {p_name}" if pool else p_name
-            sub_line = wrap_text_px(draw, sub_pool, get_font(13), 340)[0]
-            draw.text((98, ry + 30), sub_line, font=get_font(13), fill=MUTED)
+            sub_parts = [p for p in (pool, p_name if p_name and p_name != pool else "") if p]
+            if banner_pull > 0 and big_pity_max > 0:
+                sub_parts.append(f"本期第{banner_pull}抽")
+            sub_line = wrap_text_px(draw, " · ".join(sub_parts), get_font(13), 348)[0]
+            draw.text((98, ry + 32), sub_line, font=get_font(13), fill=CYAN if p_name else MUTED)
 
             if is_free:
-                draw_progress_bar(draw, (460, ry + 19, 800, ry + 35), 0.0, bar_color=CYAN)
-                draw.text((818, ry + 15), "免费出金", font=get_font(16), fill=CYAN)
+                draw_progress_bar(draw, (460, ry + 20, 800, ry + 36), 0.0, bar_color=CYAN)
+                draw.text((818, ry + 16), "免费出金", font=get_font(16), fill=CYAN)
             else:
                 ratio = min(cost / item_max, 1.0)
                 bar_color = GREEN if ratio <= 0.5 else (YELLOW if ratio <= 0.8 else RED)
-                draw_progress_bar(draw, (460, ry + 19, 800, ry + 35), ratio, bar_color=bar_color)
-                draw.text((818, ry + 15), f"{cost} 抽", font=get_font(17), fill=bar_color)
+                draw_progress_bar(draw, (460, ry + 20, 800, ry + 36), ratio, bar_color=bar_color)
+                draw.text((818, ry + 16), f"{cost} 抽", font=get_font(17), fill=bar_color)
 
             ry += six_row_h
 
